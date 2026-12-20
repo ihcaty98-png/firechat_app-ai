@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-firechat-f74381d2-9a77-438d-844c-fbfd9e62c559</string>
+    <string name="recaptcha_site_key" translatable="false">6LfegDMuAAAAAKsQaoWUqRPCeUHnX2Qpaw4RW19j</string>
+</resources>

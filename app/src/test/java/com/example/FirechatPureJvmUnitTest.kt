@@ -1,0 +1,313 @@
+package com.example
+
+import com.example.data.model.AgentTeamTopology
+import com.example.data.model.AiProvider
+import com.example.data.model.ByokSettings
+import com.example.data.model.buildInteractiveGuideForTopic
+import com.example.data.model.detectManualCheckpointReason
+import com.example.data.model.extractRoutineVariables
+import com.example.data.model.isAllowedBrowserUrl
+import com.example.data.model.normalizeBrowserUrl
+import com.example.data.model.resolveRoutineVariables
+import com.example.data.model.RecapTransformConfig
+import com.example.data.model.DailyUsageRecord
+import com.example.data.model.UsageCategory
+import com.example.data.model.VideoColorGrade
+import com.example.data.model.VipActivationSource
+import com.example.data.model.VipEntitlement
+import com.example.data.model.VipKeyRecord
+import com.example.data.model.VipKeyStatus
+import com.example.data.model.VipMembershipPolicy
+import com.example.data.model.VipTier
+import com.example.data.repository.GeminiStudioRepository
+import com.example.data.repository.MissingOrInvalidApiKeyException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FirechatPureJvmUnitTest {
+
+    @Test
+    fun `OpenRouter image defaults strictly use google gemini-nano-banana-3 without restricted models`() {
+        assertTrue(AiProvider.OPENROUTER.presetModels.contains("google/gemini-nano-banana-3"))
+        assertFalse(AiProvider.OPENROUTER.presetModels.any { ByokSettings.isRestrictedOpenRouterImageDefault(it) })
+        assertTrue(ByokSettings.isRestrictedOpenRouterImageDefault("google/gemini-2.5-flash-image"))
+        assertTrue(ByokSettings.isRestrictedOpenRouterImageDefault("google/gemini-3.1-flash-image-preview"))
+        assertTrue(ByokSettings.isRestrictedOpenRouterImageDefault("black-forest-labs/flux.2-pro"))
+        assertTrue(ByokSettings.isRestrictedOpenRouterImageDefault("black-forest-labs/flux.2-flex"))
+        assertFalse(ByokSettings.isRestrictedOpenRouterImageDefault("google/gemini-nano-banana-3"))
+    }
+
+    @Test
+    fun `gpt-6_3-astra always routes through Experiential Labs v1 endpoint`() {
+        assertTrue(ByokSettings.isExperientialAstraModel("gpt-6.3-astra"))
+        assertTrue(ByokSettings.isExperientialAstraModel("openai/gpt-6.3-astra"))
+        assertFalse(ByokSettings.isExperientialAstraModel("gpt-4o"))
+        assertEquals("https://api.experientiallabs.ai/v1", ByokSettings.EXPERIENTIAL_LABS_V1_BASE)
+
+        val repo = GeminiStudioRepository()
+        val explabsKey = ByokSettings.builtinExplabsKeyOrNull()
+        if (explabsKey != null) {
+            val route = repo.resolveChatRouteConfig(
+                provider = AiProvider.OPENAI,
+                selectedModelId = "gpt-6.3-astra",
+                customEndpoint = "",
+                candidateKey = "sk-ignored"
+            )
+            assertEquals("https://api.experientiallabs.ai/v1", route.baseUrl)
+            assertEquals("gpt-6.3-astra", route.modelId)
+            assertEquals(explabsKey, route.bearerKey)
+            assertTrue(route.isAstraRoute)
+        } else {
+            var threw = false
+            try {
+                repo.resolveChatRouteConfig(
+                    provider = AiProvider.OPENAI,
+                    selectedModelId = "gpt-6.3-astra",
+                    customEndpoint = "",
+                    candidateKey = "sk-ignored"
+                )
+            } catch (e: MissingOrInvalidApiKeyException) {
+                threw = e.message?.contains("EXPLABS_API_KEY") == true
+            }
+            assertTrue(threw)
+        }
+    }
+
+    @Test
+    fun `Recap duration helpers format clock and minutes plus seconds in English and Burmese`() {
+        assertEquals("00:45", GeminiStudioRepository.formatDurationClock(45_000L))
+        assertEquals("12:34", GeminiStudioRepository.formatDurationClock(754_000L))
+        assertEquals("01:02:05", GeminiStudioRepository.formatDurationClock(3_725_000L))
+
+        val formatted = GeminiStudioRepository.formatDurationMinutesSeconds(754_000L)
+        assertTrue(formatted.contains("12:34"))
+        assertTrue(formatted.contains("12m 34s"))
+        assertTrue(formatted.contains("၁၂ မိနစ် ၃၄ စက္ကန့်"))
+    }
+
+    @Test
+    fun `RecapTransformConfig holds sensible transform defaults`() {
+        val cfg = RecapTransformConfig()
+        assertTrue(cfg.enableBurmeseDubbing)
+        assertTrue(cfg.enableBurmeseSubtitles)
+        assertTrue(cfg.enableWatermarkBlurBox)
+        assertTrue(cfg.enableMovingAntiCopyWatermark)
+        assertTrue(cfg.antiCopyrightTransformEnabled)
+        assertEquals("Firechatai", cfg.watermarkText)
+        assertEquals("1080p", cfg.resolution)
+        assertEquals(VideoColorGrade.CRISP_STUDIO, cfg.colorGrade)
+    }
+
+    @Test
+    fun `VIP MMK plans strictly enforce default MMK prices and VIP No Image Generation policy`() {
+        val plans = VipMembershipPolicy.defaultPlans()
+        assertEquals(0L, VipMembershipPolicy.planFor(VipTier.FREE, plans).priceMmk)
+        assertEquals(45_000L, VipMembershipPolicy.planFor(VipTier.VIP_V1, plans).priceMmk)
+        assertEquals(75_000L, VipMembershipPolicy.planFor(VipTier.VIP_V2, plans).priceMmk)
+        assertEquals(250_000L, VipMembershipPolicy.planFor(VipTier.VIP_V3, plans).priceMmk)
+
+        // Even if someone passes allowsImageGeneration = true on a paid VIP plan, sanitized() forces false
+        val tampered = plans.map { it.copy(allowsImageGeneration = true) }
+        val sanitized = VipMembershipPolicy.sanitizePlans(tampered)
+        assertTrue(VipMembershipPolicy.planFor(VipTier.FREE, sanitized).allowsImageGeneration)
+        assertFalse(VipMembershipPolicy.planFor(VipTier.VIP_V1, sanitized).allowsImageGeneration)
+        assertFalse(VipMembershipPolicy.planFor(VipTier.VIP_V2, sanitized).allowsImageGeneration)
+        assertFalse(VipMembershipPolicy.planFor(VipTier.VIP_V3, sanitized).allowsImageGeneration)
+    }
+
+    @Test
+    fun `VIP gating blocks images on VIP tiers, blocks video on VIP v1, and preserves Free and Admin image access`() {
+        val nowMs = 1_700_000_000_000L
+        val plans = VipMembershipPolicy.defaultPlans()
+        val futureMs = nowMs + 10L * 86_400_000L
+
+        val v1Ent = VipEntitlement(userId = "u1", vipTier = VipTier.VIP_V1.id, vipExpiresAtMs = futureMs)
+        val v2Ent = VipEntitlement(userId = "u2", vipTier = VipTier.VIP_V2.id, vipExpiresAtMs = futureMs)
+        val v3Ent = VipEntitlement(userId = "u3", vipTier = VipTier.VIP_V3.id, vipExpiresAtMs = futureMs)
+        val freeEnt = VipEntitlement(userId = "u0", vipTier = VipTier.FREE.id, vipExpiresAtMs = 0L)
+        val zeroUsage = DailyUsageRecord(dateKey = "2026-12-15")
+
+        // Paid VIP tiers NEVER allow image generation
+        for (ent in listOf(v1Ent, v2Ent, v3Ent)) {
+            val imgDecision = VipMembershipPolicy.evaluateCapabilityAccess(
+                category = UsageCategory.IMAGE,
+                isAdminUser = false,
+                entitlement = ent,
+                plans = plans,
+                dailyUsage = zeroUsage,
+                nowMs = nowMs
+            )
+            assertFalse(imgDecision.allowed)
+            assertEquals(VipMembershipPolicy.VIP_NO_IMAGE_NOTICE, imgDecision.reason)
+        }
+
+        // Free & Admin retain image generation
+        assertTrue(
+            VipMembershipPolicy.evaluateCapabilityAccess(
+                category = UsageCategory.IMAGE,
+                isAdminUser = false,
+                entitlement = freeEnt,
+                plans = plans,
+                dailyUsage = zeroUsage,
+                nowMs = nowMs
+            ).allowed
+        )
+        assertTrue(
+            VipMembershipPolicy.evaluateCapabilityAccess(
+                category = UsageCategory.IMAGE,
+                isAdminUser = true,
+                entitlement = v3Ent,
+                plans = plans,
+                dailyUsage = zeroUsage,
+                nowMs = nowMs
+            ).allowed
+        )
+
+        // VIP v1 blocks AI Video, VIP v2/v3 allow AI Video
+        assertFalse(
+            VipMembershipPolicy.evaluateCapabilityAccess(
+                category = UsageCategory.VIDEO,
+                isAdminUser = false,
+                entitlement = v1Ent,
+                plans = plans,
+                dailyUsage = zeroUsage,
+                nowMs = nowMs
+            ).allowed
+        )
+        assertTrue(
+            VipMembershipPolicy.evaluateCapabilityAccess(
+                category = UsageCategory.VIDEO,
+                isAdminUser = false,
+                entitlement = v2Ent,
+                plans = plans,
+                dailyUsage = zeroUsage,
+                nowMs = nowMs
+            ).allowed
+        )
+
+        // Expired VIP reverts cleanly to FREE and blocks Free daily quota when exhausted
+        val expiredEnt = VipEntitlement(
+            userId = "u_exp",
+            vipTier = VipTier.VIP_V3.id,
+            vipExpiresAtMs = nowMs - 1_000L,
+            vipActivationSource = VipActivationSource.ADMIN_APPROVAL.name
+        )
+        assertEquals(VipTier.FREE, expiredEnt.effectiveTier(nowMs))
+        assertTrue(expiredEnt.isExpired(nowMs))
+        val freeExhausted = DailyUsageRecord(dateKey = "2026-12-15", chatCount = 25)
+        val exhaustedDecision = VipMembershipPolicy.evaluateCapabilityAccess(
+            category = UsageCategory.CHAT,
+            isAdminUser = false,
+            entitlement = expiredEnt,
+            plans = plans,
+            dailyUsage = freeExhausted,
+            nowMs = nowMs
+        )
+        assertFalse(exhaustedDecision.allowed)
+        assertEquals(VipTier.FREE, exhaustedDecision.effectiveTier)
+    }
+
+    @Test
+    fun `VIP key formatting, normalization, and status validation catch redeemed revoked and expired keys`() {
+        val nowMs = 1_700_000_000_000L
+        val code = VipMembershipPolicy.generateFormattedKeyCode(VipTier.VIP_V2, "a1b2c3d4")
+        assertEquals("FC-V2-A1B2-C3D4", code)
+        assertEquals("FC-V2-A1B2-C3D4", VipMembershipPolicy.normalizeKeyCode(" fc-v2-a1b2-c3d4 "))
+
+        val activeKey = VipKeyRecord(
+            code = code,
+            tier = VipTier.VIP_V2.id,
+            durationDays = 30,
+            status = VipKeyStatus.ACTIVE.name,
+            expiresAtMs = 0L
+        )
+        assertNull(VipMembershipPolicy.validateKeyForRedemption(activeKey, nowMs))
+        assertNotNull(VipMembershipPolicy.validateKeyForRedemption(activeKey.copy(status = VipKeyStatus.REDEEMED.name), nowMs))
+        assertNotNull(VipMembershipPolicy.validateKeyForRedemption(activeKey.copy(status = VipKeyStatus.REVOKED.name), nowMs))
+        assertNotNull(VipMembershipPolicy.validateKeyForRedemption(activeKey.copy(expiresAtMs = nowMs - 1L), nowMs))
+
+        // Unicode dashes, underscores, spaces, and hyphenless key normalization
+        assertEquals("FC-V1-ABCD-1234", VipMembershipPolicy.normalizeKeyCode(" fc\u2013v1\u2014abcd\u22121234 "))
+        assertEquals("FC-V3-ZX99-QWER", VipMembershipPolicy.normalizeKeyCode("FC_V3_zx99_qwer"))
+        assertEquals("FC-V1-ABCD-1234", VipMembershipPolicy.normalizeKeyCode("fcv1abcd1234"))
+        assertEquals("FC-V2-A1B2-C3D4", VipMembershipPolicy.normalizeKeyCode("FCV2A1B2C3D4"))
+    }
+
+    @Test
+    fun `Email entitlement doc ID hashing is deterministic, normalized, and enforces VIP No Image Generation`() {
+        assertEquals("", VipMembershipPolicy.emailEntitlementDocId("   "))
+        val docId1 = VipMembershipPolicy.emailEntitlementDocId("  Alice.User@Example.COM ")
+        val docId2 = VipMembershipPolicy.emailEntitlementDocId("alice.user@example.com")
+        assertEquals(docId1, docId2)
+        assertTrue(docId1.startsWith("em_"))
+        assertTrue(docId1.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+
+        val nowMs = 1_700_000_000_000L
+        val activeEmailEntitlement = VipEntitlement(
+            id = docId1,
+            userId = docId1,
+            email = VipMembershipPolicy.normalizeEmail("Alice.User@Example.COM"),
+            vipTier = VipTier.VIP_V2.id,
+            vipExpiresAtMs = nowMs + 86_400_000L,
+            vipActivationSource = VipActivationSource.ADMIN_DIRECT.name
+        )
+        assertEquals(VipTier.VIP_V2, activeEmailEntitlement.effectiveTier(nowMs))
+        val imgDecision = VipMembershipPolicy.evaluateCapabilityAccess(
+            category = UsageCategory.IMAGE,
+            isAdminUser = false,
+            entitlement = activeEmailEntitlement,
+            plans = VipMembershipPolicy.defaultPlans(),
+            dailyUsage = DailyUsageRecord(dateKey = "2026-12-16"),
+            nowMs = nowMs
+        )
+        assertFalse(imgDecision.allowed)
+        assertEquals(VipMembershipPolicy.VIP_NO_IMAGE_NOTICE, imgDecision.reason)
+
+        val expiredEmailEntitlement = activeEmailEntitlement.copy(vipExpiresAtMs = nowMs - 1L)
+        assertEquals(VipTier.FREE, expiredEmailEntitlement.effectiveTier(nowMs))
+        assertTrue(expiredEmailEntitlement.isExpired(nowMs))
+    }
+
+    @Test
+    fun `Routine variable extraction and resolution handle blanks and preserve missing keys`() {
+        val template = "Summarize {{topic}} for {{audience}} and repeat {{topic}} in {{ language }}"
+        val vars = extractRoutineVariables(template)
+        assertEquals(listOf("topic", "audience", "language"), vars)
+
+        val resolved = resolveRoutineVariables(template, mapOf("topic" to "AI Safety", "audience" to "Founders"))
+        assertEquals("Summarize AI Safety for Founders and repeat AI Safety in {{ language }}", resolved)
+    }
+
+    @Test
+    fun `Embedded browser URL validation blocks unsafe schemes and detects manual checkpoints`() {
+        assertTrue(isAllowedBrowserUrl("https://developer.android.com"))
+        assertTrue(isAllowedBrowserUrl("http://127.0.0.1:8787/health"))
+        assertTrue(isAllowedBrowserUrl("example.com/docs"))
+        assertFalse(isAllowedBrowserUrl("javascript:alert(1)"))
+        assertFalse(isAllowedBrowserUrl("file:///etc/passwd"))
+        assertFalse(isAllowedBrowserUrl("content://media/external/images/media/1"))
+        assertFalse(isAllowedBrowserUrl("data:text/html,<script>alert(1)</script>"))
+        assertFalse(isAllowedBrowserUrl("intent://scan/#Intent;end"))
+
+        assertNotNull(detectManualCheckpointReason("https://accounts.google.com/o/oauth2/auth", "Sign in"))
+        assertNotNull(detectManualCheckpointReason("https://example.com/challenge", "CAPTCHA verification"))
+        assertNull(detectManualCheckpointReason("https://developer.android.com/compose", "Jetpack Compose"))
+    }
+
+    @Test
+    fun `Interactive guide builder and team topologies return valid structured steps`() {
+        val vipGuide = buildInteractiveGuideForTopic("vip membership")
+        assertTrue(vipGuide.steps.size >= 3)
+        assertTrue(vipGuide.steps.any { it.description.contains("No image generation", ignoreCase = true) })
+
+        val teamGuide = buildInteractiveGuideForTopic("multi-agent teams")
+        assertTrue(teamGuide.steps.size >= 3)
+
+        assertEquals(3, AgentTeamTopology.entries.size)
+        assertEquals("https://example.com", normalizeBrowserUrl("example.com"))
+    }
+}

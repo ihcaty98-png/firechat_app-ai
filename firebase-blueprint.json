@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User workspace preferences and greeting configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "greetingName": { "type": "string", "description": "Display name shown in the Claude-inspired greeting header." },
+        "preferredMode": { "type": "string", "enum": ["CHAT", "RECAP", "IMAGE_TO_VIDEO", "VIDEO_EDITOR"] },
+        "preferredModel": { "type": "string", "description": "Selected Gemini or BYOK model ID." },
+        "preferredVoice": { "type": "string", "description": "Selected Burmese AI voice profile." },
+        "preferredAspectRatio": { "type": "string", "enum": ["16:9", "9:16", "1:1", "3:4", "4:5"] },
+        "darkThemeMode": { "type": "string", "enum": ["SYSTEM", "DARK", "LIGHT"] },
+        "personalPreferences": { "type": "string", "description": "Optional user personalization profile for prompts." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "greetingName", "preferredMode", "preferredModel", "preferredVoice", "preferredAspectRatio", "darkThemeMode", "createdAt", "updatedAt"]
+    },
+    "SharedAdminConfig": {
+      "title": "SharedAdminConfig",
+      "description": "Global provider toggles and shared API pools managed by admin.",
+      "type": "object",
+      "properties": {
+        "enabledProviders": { "type": "object" },
+        "defaultModelOverrides": { "type": "object" },
+        "sharedKeyPoolsJson": { "type": "string" },
+        "updatedByEmail": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabledProviders", "defaultModelOverrides", "sharedKeyPoolsJson", "updatedByEmail", "updatedAtMs", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A multi-modal conversation or studio thread owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "mode": { "type": "string", "enum": ["CHAT", "RECAP", "IMAGE_TO_VIDEO", "VIDEO_EDITOR"] },
+        "lastMessagePreview": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "mode", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message within a ChatSession.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "MODEL"] },
+        "text": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "VIDEO", "AUDIO", "LINK", "ERROR", "DOCUMENT"] },
+        "attachmentLabel": { "type": "string" },
+        "localMediaPath": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "artifactJson": { "type": "string" },
+        "stepsJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "role", "text", "attachmentType", "createdAt"]
+    },
+    "SharedMessageLink": {
+      "title": "SharedMessageLink",
+      "description": "Shareable message snapshot accessible via deep link or in-app viewer.",
+      "type": "object",
+      "properties": {
+        "shareId": { "type": "string" },
+        "shareUrl": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "messageId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "MODEL"] },
+        "messageText": { "type": "string" },
+        "promptText": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "VIDEO", "AUDIO", "LINK", "ERROR", "DOCUMENT"] },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shareId", "shareUrl", "sessionId", "messageId", "authorUid", "authorName", "role", "messageText", "promptText", "modelUsed", "attachmentType", "createdAtMs", "createdAt"]
+    },
+    "RecapProject": {
+      "title": "RecapProject",
+      "description": "Metadata and editing parameters for a Burmese video recap or AI video studio project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "localVideoPath": { "type": "string" },
+        "exportedVideoPath": { "type": "string" },
+        "localThumbnailPath": { "type": "string" },
+        "originalTranscript": { "type": "string" },
+        "burmeseScript": { "type": "string" },
+        "hookHeadline": { "type": "string" },
+        "voiceProfile": { "type": "string" },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16", "1:1"] },
+        "resolution": { "type": "string", "enum": ["1080p", "4K"] },
+        "blurEnabled": { "type": "boolean" },
+        "blurX": { "type": "number" },
+        "blurY": { "type": "number" },
+        "blurWidth": { "type": "number" },
+        "blurHeight": { "type": "number" },
+        "blurIntensity": { "type": "number" },
+        "antiCopyrightEnabled": { "type": "boolean" },
+        "watermarkText": { "type": "string" },
+        "voiceVolume": { "type": "number" },
+        "bgmVolume": { "type": "number" },
+        "trimStartMs": { "type": "integer" },
+        "trimEndMs": { "type": "integer" },
+        "subtitleJson": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "PROCESSING", "READY", "EXPORTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "voiceProfile", "aspectRatio", "resolution", "blurEnabled", "blurX", "blurY", "blurWidth", "blurHeight", "blurIntensity", "antiCopyrightEnabled", "watermarkText", "voiceVolume", "bgmVolume", "trimStartMs", "trimEndMs", "status", "createdAt", "updatedAt"]
+    },
+    "VipEntitlement": {
+      "title": "VipEntitlement",
+      "description": "Authoritative per-user VIP tier and expiration entitlement.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "vipTier": { "type": "string", "enum": ["FREE", "VIP_V1", "VIP_V2", "VIP_V3"] },
+        "vipExpiresAtMs": { "type": "integer" },
+        "vipActivationSource": { "type": "string", "enum": ["NONE", "ADMIN_APPROVAL", "ADMIN_DIRECT", "KEY_REDEMPTION"] },
+        "vipKeyCode": { "type": "string" },
+        "activatedByEmail": { "type": "string" },
+        "note": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vipTier", "vipExpiresAtMs", "vipActivationSource", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "VipKeyRecord": {
+      "title": "VipKeyRecord",
+      "description": "Admin-generated single-use VIP key codes redeemable atomically by users.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "tier": { "type": "string", "enum": ["VIP_V1", "VIP_V2", "VIP_V3"] },
+        "durationDays": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REDEEMED", "EXPIRED", "REVOKED"] },
+        "expiresAtMs": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdByEmail": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "redeemedByUid": { "type": "string" },
+        "redeemedByEmail": { "type": "string" },
+        "redeemedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "tier", "durationDays", "status", "expiresAtMs", "createdAtMs", "redeemedAtMs", "createdAt", "updatedAt"]
+    },
+    "VipPaymentRequest": {
+      "title": "VipPaymentRequest",
+      "description": "Myanmar MMK payment submission awaiting Admin approval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "requestedTier": { "type": "string", "enum": ["VIP_V1", "VIP_V2", "VIP_V3"] },
+        "amountMmk": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["KBZPay", "WavePay", "Bank Transfer"] },
+        "transactionRef": { "type": "string" },
+        "receiptBase64": { "type": "string" },
+        "userNote": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "adminNote": { "type": "string" },
+        "reviewedByEmail": { "type": "string" },
+        "reviewedAtMs": { "type": "integer" },
+        "grantedDurationDays": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "requestedTier", "amountMmk", "paymentMethod", "transactionRef", "status", "reviewedAtMs", "grantedDurationDays", "createdAtMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workspace preferences isolated to the authenticated owner."
+    },
+    "/users/{userId}/usage_quotas/{dateKey}": {
+      "description": "Daily usage quota counters per user per day."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User chat and creative studio sessions."
+    },
+    "/users/{userId}/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside a user's session."
+    },
+    "/users/{userId}/recapProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/RecapProject" },
+      "description": "Video recap and studio timeline projects owned by the user."
+    },
+    "/shared_config/{configId}": {
+      "schema": { "$ref": "#/entities/SharedAdminConfig" },
+      "description": "studio_admin holds provider availability, shared key pool, and VIP MMK plans; admin_secrets holds Admin-only Telegram bot token."
+    },
+    "/shared_links/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedMessageLink" },
+      "description": "Shareable deep-linked chat message snapshots."
+    },
+    "/vip_entitlements/{userId}": {
+      "schema": { "$ref": "#/entities/VipEntitlement" },
+      "description": "Authoritative VIP membership entitlement per user."
+    },
+    "/vip_email_entitlements/{emailDocId}": {
+      "schema": { "$ref": "#/entities/VipEntitlement" },
+      "description": "Authoritative Admin-assigned VIP membership entitlement keyed by hashed lowercase user email."
+    },
+    "/vip_keys/{keyCode}": {
+      "schema": { "$ref": "#/entities/VipKeyRecord" },
+      "description": "Admin-generated single-use VIP keys."
+    },
+    "/vip_payment_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VipPaymentRequest" },
+      "description": "Myanmar MMK payment receipt submissions pending Admin approval."
+    }
+  }
+}

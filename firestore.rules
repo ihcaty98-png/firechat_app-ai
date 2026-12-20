@@ -1,0 +1,474 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email != null &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return hasVerifiedEmail() &&
+             request.auth.token.email.lower() in ['ommarwin20241998@gmail.com', 'firechatmyanmar@gmail.com'];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             data.greetingName is string && data.greetingName.size() >= 1 && data.greetingName.size() <= 60 &&
+             data.preferredMode in ['CHAT', 'RECAP', 'IMAGE_TO_VIDEO', 'VIDEO_EDITOR'] &&
+             data.preferredModel is string && data.preferredModel.size() >= 1 && data.preferredModel.size() <= 80 &&
+             data.preferredVoice is string && data.preferredVoice.size() >= 1 && data.preferredVoice.size() <= 80 &&
+             data.preferredAspectRatio in ['16:9', '9:16', '1:1', '3:4', '4:5'] &&
+             data.darkThemeMode in ['SYSTEM', 'DARK', 'LIGHT'] &&
+             (!('personalPreferences' in data) || (data.personalPreferences is string && data.personalPreferences.size() <= 1500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSharedAdminConfig(data) {
+      return data.enabledProviders is map &&
+             data.defaultModelOverrides is map &&
+             !('__telegram_bot_token' in data.defaultModelOverrides) &&
+             data.sharedKeyPoolsJson is string && data.sharedKeyPoolsJson.size() <= 32000 &&
+             (!('sharedMcpServersJson' in data) || (data.sharedMcpServersJson is string && data.sharedMcpServersJson.size() <= 25000)) &&
+             data.updatedByEmail is string &&
+             data.updatedByEmail.lower() in ['ommarwin20241998@gmail.com', 'firechatmyanmar@gmail.com'] &&
+             data.updatedAtMs is int &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminSecrets(data) {
+      return (!('telegramBotToken' in data) || (data.telegramBotToken is string && data.telegramBotToken.size() <= 256)) &&
+             data.updatedByEmail is string &&
+             data.updatedByEmail.lower() in ['ommarwin20241998@gmail.com', 'firechatmyanmar@gmail.com'] &&
+             data.updatedAtMs is int &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /shared_config/{configId} {
+      // Public-to-signed-in config doc (never contains Telegram bot token).
+      // Admin-only secrets doc ('admin_secrets') is strictly restricted to verified Admins.
+      allow get: if (isSignedIn() && configId == 'studio_admin') ||
+                    (isAdmin() && configId == 'admin_secrets');
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               (
+                                 (
+                                   configId == 'studio_admin' &&
+                                   incoming().keys().hasAll(['enabledProviders', 'defaultModelOverrides', 'sharedKeyPoolsJson', 'updatedByEmail', 'updatedAtMs', 'updatedAt']) &&
+                                   incoming().keys().hasOnly(['enabledProviders', 'defaultModelOverrides', 'sharedKeyPoolsJson', 'sharedMcpServersJson', 'updatedByEmail', 'updatedAtMs', 'updatedAt']) &&
+                                   isValidSharedAdminConfig(incoming())
+                                 ) ||
+                                 (
+                                   configId == 'admin_secrets' &&
+                                   incoming().keys().hasAll(['updatedByEmail', 'updatedAtMs', 'updatedAt']) &&
+                                   incoming().keys().hasOnly(['telegramBotToken', 'updatedByEmail', 'updatedAtMs', 'updatedAt']) &&
+                                   isValidAdminSecrets(incoming())
+                                 )
+                               );
+      allow delete: if isAdmin() && (configId == 'studio_admin' || configId == 'admin_secrets');
+    }
+
+    function isValidVipEntitlement(data, expectedUserId) {
+      return data.userId is string && data.userId == expectedUserId &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             data.vipTier in ['FREE', 'VIP_V1', 'VIP_V2', 'VIP_V3'] &&
+             data.vipExpiresAtMs is int && data.vipExpiresAtMs >= 0 &&
+             data.vipActivationSource in ['NONE', 'ADMIN_APPROVAL', 'ADMIN_DIRECT', 'KEY_REDEMPTION'] &&
+             (!('vipKeyCode' in data) || (data.vipKeyCode is string && data.vipKeyCode.size() <= 64)) &&
+             (!('activatedByEmail' in data) || (data.activatedByEmail is string && data.activatedByEmail.size() <= 160)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             data.updatedAtMs is int &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVipKey(data, expectedCode) {
+      return data.code is string && data.code == expectedCode &&
+             data.tier in ['VIP_V1', 'VIP_V2', 'VIP_V3'] &&
+             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650 &&
+             data.status in ['ACTIVE', 'REDEEMED', 'EXPIRED', 'REVOKED'] &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 160)) &&
+             data.createdAtMs is int &&
+             (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128)) &&
+             (!('redeemedByEmail' in data) || (data.redeemedByEmail is string && data.redeemedByEmail.size() <= 160)) &&
+             data.redeemedAtMs is int && data.redeemedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVipPaymentRequest(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 100)) &&
+             data.requestedTier in ['VIP_V1', 'VIP_V2', 'VIP_V3'] &&
+             data.amountMmk is int && data.amountMmk >= 1000 &&
+             data.paymentMethod in ['KBZPay', 'WavePay', 'Bank Transfer'] &&
+             data.transactionRef is string && data.transactionRef.size() >= 2 && data.transactionRef.size() <= 120 &&
+             (!('receiptBase64' in data) || (data.receiptBase64 is string && data.receiptBase64.size() <= 200000)) &&
+             (!('userNote' in data) || (data.userNote is string && data.userNote.size() <= 500)) &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500)) &&
+             (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160)) &&
+             data.reviewedAtMs is int && data.reviewedAtMs >= 0 &&
+             data.grantedDurationDays is int && data.grantedDurationDays >= 1 && data.grantedDurationDays <= 3650 &&
+             data.createdAtMs is int &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /vip_entitlements/{userId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) &&
+                       isValidVipEntitlement(incoming(), userId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().vipActivationSource == 'KEY_REDEMPTION' &&
+                           incoming().vipKeyCode is string &&
+                           incoming().vipKeyCode.size() >= 6 &&
+                           incoming().vipTier in ['VIP_V1', 'VIP_V2', 'VIP_V3'] &&
+                           incoming().vipExpiresAtMs > request.time.toMillis() &&
+                           get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.status == 'ACTIVE' &&
+                           (get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.expiresAtMs == 0 ||
+                            get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.expiresAtMs >= request.time.toMillis()) &&
+                           get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.tier == incoming().vipTier &&
+                           incoming().vipExpiresAtMs <= request.time.toMillis() + (get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.durationDays * 86400000) + 86400000 &&
+                           getAfter(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.status == 'REDEEMED' &&
+                           getAfter(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.redeemedByUid == request.auth.uid
+                         )
+                       );
+
+      allow update: if isValidId(userId) &&
+                       isValidVipEntitlement(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'vipTier', 'vipExpiresAtMs', 'vipActivationSource', 'vipKeyCode', 'activatedByEmail', 'note', 'updatedAtMs', 'updatedAt']) &&
+                           incoming().vipActivationSource == 'KEY_REDEMPTION' &&
+                           incoming().vipKeyCode is string &&
+                           incoming().vipKeyCode.size() >= 6 &&
+                           incoming().vipTier in ['VIP_V1', 'VIP_V2', 'VIP_V3'] &&
+                           incoming().vipExpiresAtMs > request.time.toMillis() &&
+                           get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.status == 'ACTIVE' &&
+                           (get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.expiresAtMs == 0 ||
+                            get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.expiresAtMs >= request.time.toMillis()) &&
+                           get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.tier == incoming().vipTier &&
+                           incoming().vipExpiresAtMs <= ((existing().vipExpiresAtMs > request.time.toMillis()) ? existing().vipExpiresAtMs : request.time.toMillis()) + (get(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.durationDays * 86400000) + 86400000 &&
+                           getAfter(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.status == 'REDEEMED' &&
+                           getAfter(/databases/$(database)/documents/vip_keys/$(incoming().vipKeyCode)).data.redeemedByUid == request.auth.uid
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /vip_email_entitlements/{emailDocId} {
+      allow get: if isValidId(emailDocId) &&
+                    (
+                      isAdmin() ||
+                      (
+                        hasVerifiedEmail() &&
+                        (resource == null || existing().email == request.auth.token.email.lower())
+                      )
+                    );
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(emailDocId) &&
+                       incoming().email is string &&
+                       incoming().email.size() >= 3 &&
+                       incoming().email.size() <= 160 &&
+                       isValidVipEntitlement(incoming(), emailDocId);
+      allow update: if isAdmin() &&
+                       isValidId(emailDocId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().email == existing().email &&
+                       isValidVipEntitlement(incoming(), emailDocId);
+      allow delete: if isAdmin() && isValidId(emailDocId);
+    }
+
+    match /vip_keys/{keyCode} {
+      // Allow regular users to inspect nonexistent or ACTIVE keys (for redemption),
+      // or keys they personally redeemed — prevent reading another user's redeemedByEmail.
+      allow get: if isValidId(keyCode) &&
+                    isSignedIn() &&
+                    (
+                      isAdmin() ||
+                      resource == null ||
+                      existing().status == 'ACTIVE' ||
+                      existing().redeemedByUid == request.auth.uid
+                    );
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(keyCode) &&
+                       incoming().status == 'ACTIVE' &&
+                       isValidVipKey(incoming(), keyCode);
+      allow update: if isValidId(keyCode) &&
+                       isValidVipKey(incoming(), keyCode) &&
+                       incoming().code == existing().code &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           existing().status == 'ACTIVE' &&
+                           (existing().expiresAtMs == 0 || existing().expiresAtMs >= request.time.toMillis()) &&
+                           incoming().status == 'REDEEMED' &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           incoming().tier == existing().tier &&
+                           incoming().durationDays == existing().durationDays &&
+                           incoming().expiresAtMs == existing().expiresAtMs &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'redeemedByEmail', 'redeemedAtMs', 'updatedAt']) &&
+                           getAfter(/databases/$(database)/documents/vip_entitlements/$(request.auth.uid)).data.vipKeyCode == keyCode &&
+                           getAfter(/databases/$(database)/documents/vip_entitlements/$(request.auth.uid)).data.vipTier == existing().tier &&
+                           getAfter(/databases/$(database)/documents/vip_entitlements/$(request.auth.uid)).data.vipActivationSource == 'KEY_REDEMPTION'
+                         )
+                       );
+      allow delete: if isAdmin() && isValidId(keyCode);
+    }
+
+    match /vip_payment_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().reviewedAtMs == 0 &&
+                       (!('adminNote' in incoming()) || incoming().adminNote == '') &&
+                       (!('reviewedByEmail' in incoming()) || incoming().reviewedByEmail == '') &&
+                       isValidVipPaymentRequest(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(requestId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidVipPaymentRequest(incoming());
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    function isValidChatSession(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.mode in ['CHAT', 'RECAP', 'IMAGE_TO_VIDEO', 'VIDEO_EDITOR'] &&
+             data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500 &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, expectedSessionId) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.sessionId is string && data.sessionId == expectedSessionId &&
+             data.role in ['USER', 'MODEL'] &&
+             data.text is string && data.text.size() <= 32000 &&
+             data.attachmentType in ['NONE', 'IMAGE', 'VIDEO', 'AUDIO', 'LINK', 'ERROR', 'DOCUMENT'] &&
+             (!('attachmentLabel' in data) || (data.attachmentLabel is string && data.attachmentLabel.size() <= 240)) &&
+             (!('localMediaPath' in data) || (data.localMediaPath is string && data.localMediaPath.size() <= 1024)) &&
+             (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 100)) &&
+             (!('artifactJson' in data) || (data.artifactJson is string && data.artifactJson.size() <= 250000)) &&
+             (!('stepsJson' in data) || (data.stepsJson is string && data.stepsJson.size() <= 32000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSharedMessageLink(data, expectedShareId) {
+      return data.shareId is string && data.shareId == expectedShareId &&
+             data.shareUrl is string && data.shareUrl.size() >= 1 && data.shareUrl.size() <= 512 &&
+             data.sessionId is string && data.sessionId.size() <= 128 &&
+             data.messageId is string && data.messageId.size() <= 128 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() <= 80 &&
+             data.role in ['USER', 'MODEL'] &&
+             data.messageText is string && data.messageText.size() <= 32000 &&
+             data.promptText is string && data.promptText.size() <= 4000 &&
+             data.modelUsed is string && data.modelUsed.size() <= 120 &&
+             data.attachmentType in ['NONE', 'IMAGE', 'VIDEO', 'AUDIO', 'LINK', 'ERROR', 'DOCUMENT'] &&
+             data.createdAtMs is int &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /shared_links/{shareId} {
+      allow get: if isSignedIn() && isValidId(shareId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(shareId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['shareId', 'shareUrl', 'sessionId', 'messageId', 'authorUid', 'authorName', 'role', 'messageText', 'promptText', 'modelUsed', 'attachmentType', 'createdAtMs', 'createdAt']) &&
+                       incoming().keys().hasOnly(['shareId', 'shareUrl', 'sessionId', 'messageId', 'authorUid', 'authorName', 'role', 'messageText', 'promptText', 'modelUsed', 'attachmentType', 'createdAtMs', 'createdAt']) &&
+                       isValidSharedMessageLink(incoming(), shareId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(shareId) && existing().authorUid == request.auth.uid;
+    }
+
+    function isValidRecapProject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048)) &&
+             (!('localVideoPath' in data) || (data.localVideoPath is string && data.localVideoPath.size() <= 1024)) &&
+             (!('exportedVideoPath' in data) || (data.exportedVideoPath is string && data.exportedVideoPath.size() <= 1024)) &&
+             (!('localThumbnailPath' in data) || (data.localThumbnailPath is string && data.localThumbnailPath.size() <= 1024)) &&
+             (!('originalTranscript' in data) || (data.originalTranscript is string && data.originalTranscript.size() <= 32000)) &&
+             (!('burmeseScript' in data) || (data.burmeseScript is string && data.burmeseScript.size() <= 32000)) &&
+             (!('hookHeadline' in data) || (data.hookHeadline is string && data.hookHeadline.size() <= 240)) &&
+             data.voiceProfile is string && data.voiceProfile.size() >= 1 && data.voiceProfile.size() <= 80 &&
+             data.aspectRatio in ['16:9', '9:16', '1:1'] &&
+             data.resolution in ['1080p', '4K'] &&
+             data.blurEnabled is bool &&
+             data.blurX is number && data.blurX >= 0.0 && data.blurX <= 1.0 &&
+             data.blurY is number && data.blurY >= 0.0 && data.blurY <= 1.0 &&
+             data.blurWidth is number && data.blurWidth >= 0.05 && data.blurWidth <= 1.0 &&
+             data.blurHeight is number && data.blurHeight >= 0.05 && data.blurHeight <= 1.0 &&
+             data.blurIntensity is number && data.blurIntensity >= 0.0 && data.blurIntensity <= 1.0 &&
+             data.antiCopyrightEnabled is bool &&
+             data.watermarkText is string && data.watermarkText.size() <= 64 &&
+             data.voiceVolume is number && data.voiceVolume >= 0.0 && data.voiceVolume <= 1.5 &&
+             data.bgmVolume is number && data.bgmVolume >= 0.0 && data.bgmVolume <= 1.5 &&
+             data.trimStartMs is int && data.trimStartMs >= 0 &&
+             data.trimEndMs is int && data.trimEndMs >= 0 &&
+             (!('subtitleJson' in data) || (data.subtitleJson is string && data.subtitleJson.size() <= 64000)) &&
+             data.status in ['DRAFT', 'PROCESSING', 'READY', 'EXPORTED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDailyUsageQuota(data, expectedDateKey) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.dateKey is string && data.dateKey == expectedDateKey &&
+             data.chatCount is int && data.chatCount >= 0 &&
+             data.voiceCount is int && data.voiceCount >= 0 &&
+             data.videoCount is int && data.videoCount >= 0 &&
+             data.recapCount is int && data.recapCount >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'greetingName', 'preferredMode', 'preferredModel', 'preferredVoice', 'preferredAspectRatio', 'darkThemeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'greetingName', 'preferredMode', 'preferredModel', 'preferredVoice', 'preferredAspectRatio', 'darkThemeMode', 'personalPreferences', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'greetingName', 'preferredMode', 'preferredModel', 'preferredVoice', 'preferredAspectRatio', 'darkThemeMode', 'personalPreferences', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /usage_quotas/{dateKey} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(dateKey);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(dateKey) &&
+                                 incoming().keys().hasOnly(['userId', 'dateKey', 'chatCount', 'voiceCount', 'videoCount', 'recapCount', 'updatedAt']) &&
+                                 isValidDailyUsageQuota(incoming(), dateKey);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'mode', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'mode', 'lastMessagePreview', 'sourceUrl', 'createdAt', 'updatedAt']) &&
+                         isValidChatSession(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidChatSession(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'lastMessagePreview', 'sourceUrl', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(sessionId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(messageId) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().keys().hasAll(['userId', 'sessionId', 'role', 'text', 'attachmentType', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'sessionId', 'role', 'text', 'attachmentType', 'attachmentLabel', 'localMediaPath', 'modelUsed', 'artifactJson', 'stepsJson', 'createdAt']) &&
+                           isValidChatMessage(incoming(), sessionId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(messageId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().sessionId == existing().sessionId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['artifactJson', 'localMediaPath', 'text']) &&
+                           isValidChatMessage(incoming(), sessionId);
+          allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+        }
+      }
+
+      match /recapProjects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'voiceProfile', 'aspectRatio', 'resolution', 'blurEnabled', 'blurX', 'blurY', 'blurWidth', 'blurHeight', 'blurIntensity', 'antiCopyrightEnabled', 'watermarkText', 'voiceVolume', 'bgmVolume', 'trimStartMs', 'trimEndMs', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'sourceUrl', 'localVideoPath', 'exportedVideoPath', 'localThumbnailPath', 'originalTranscript', 'burmeseScript', 'hookHeadline', 'voiceProfile', 'aspectRatio', 'resolution', 'blurEnabled', 'blurX', 'blurY', 'blurWidth', 'blurHeight', 'blurIntensity', 'antiCopyrightEnabled', 'watermarkText', 'voiceVolume', 'bgmVolume', 'trimStartMs', 'trimEndMs', 'subtitleJson', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidRecapProject(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidRecapProject(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'sourceUrl', 'localVideoPath', 'exportedVideoPath', 'localThumbnailPath', 'originalTranscript', 'burmeseScript', 'hookHeadline', 'voiceProfile', 'aspectRatio', 'resolution', 'blurEnabled', 'blurX', 'blurY', 'blurWidth', 'blurHeight', 'blurIntensity', 'antiCopyrightEnabled', 'watermarkText', 'voiceVolume', 'bgmVolume', 'trimStartMs', 'trimEndMs', 'subtitleJson', 'status', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+    }
+  }
+}

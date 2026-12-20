@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Firechat ai</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="greeting_default">Back at it, Ko</string>
+    <string name="chat_input_placeholder">Ask anything, paste a video link, or describe a scene…</string>
+    <string name="mode_chat">Chat</string>
+    <string name="mode_recap">One-Click Recap</string>
+    <string name="mode_image_to_video">Image-to-Video</string>
+    <string name="mode_video_editor">Video Editor</string>
+    <string name="settings_title">API Keys &amp; Studio Settings</string>
+    <string name="export_4k">Export 4K MP4</string>
+    <string name="export_1080p">Export 1080p MP4</string>
+</resources>

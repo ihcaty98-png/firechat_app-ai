@@ -1,0 +1,6 @@
+{
+  "name": "Firechat ai",
+  "description": "Claude-inspired AI creative studio for multimodal chat, Burmese video recap dubbing, interactive subtitle/watermark editing, image generation, and video synthesis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
