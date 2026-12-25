@@ -146,3 +146,28 @@ dependencies {
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+tasks.register<Copy>("copyDebugApkToSrc") {
+  from(layout.buildDirectory.dir("outputs/apk/debug")) {
+    include("app-debug.apk")
+    rename { "Firechatai.apk" }
+  }
+  into(rootProject.layout.projectDirectory.dir("src"))
+}
+
+tasks.register<Copy>("copyReleaseApkToSrc") {
+  from(layout.buildDirectory.dir("outputs/apk/release")) {
+    include("app-release.apk")
+    rename { "Firechatai.apk" }
+  }
+  into(rootProject.layout.projectDirectory.dir("src"))
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy("copyDebugApkToSrc")
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+  finalizedBy("copyReleaseApkToSrc")
+}
+

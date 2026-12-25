@@ -48,31 +48,28 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare APK release artifact
+      - name: Verify Firechatai.apk in src folder
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK_PATH"
-          mkdir -p release-assets
-          cp -f "$APK_PATH" release-assets/firechatai-debug.apk
-          ls -lh release-assets/firechatai-debug.apk
+          test -s "src/Firechatai.apk"
+          ls -lh "src/Firechatai.apk"
 
-      - name: Upload APK as GitHub Actions artifact
+      - name: Upload Firechatai.apk as GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: firechatai-debug-apk
-          path: release-assets/firechatai-debug.apk
+          name: Firechatai-apk
+          path: src/Firechatai.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release with direct APK download
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Firechat ai Debug APK (v1.0.${{ github.run_number }})
+          name: Firechat ai APK (v1.0.${{ github.run_number }})
           body: |
-            Automated debug APK build for **Firechat ai** (`com.firechatai`) from commit `${{ github.sha }}`.
+            Automated build for **Firechat ai** (`com.firechatai`) from commit `${{ github.sha }}`.
 
-            Direct download: attach `firechatai-debug.apk` below.
-          files: release-assets/firechatai-debug.apk
+            Direct download: `Firechatai.apk` attached below.
+          files: src/Firechatai.apk
           make_latest: true
           generate_release_notes: false
         env:
