@@ -131,7 +131,13 @@ data class GeminiAgentRunOutcome(
 
 class GeminiStudioRepository {
 
+    private val tlsSpecs = listOf(
+        okhttp3.ConnectionSpec.MODERN_TLS,
+        okhttp3.ConnectionSpec.CLEARTEXT
+    )
+
     private val httpClient = OkHttpClient.Builder()
+        .connectionSpecs(tlsSpecs)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
@@ -139,6 +145,7 @@ class GeminiStudioRepository {
         .build()
 
     private val mcpClient = OkHttpClient.Builder()
+        .connectionSpecs(tlsSpecs)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .callTimeout(8, TimeUnit.SECONDS)

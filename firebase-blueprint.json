@@ -136,6 +136,10 @@
         "vipKeyCode": { "type": "string" },
         "activatedByEmail": { "type": "string" },
         "note": { "type": "string" },
+        "activatedAtMs": { "type": "integer" },
+        "dailyCreditAllocation": { "type": "integer" },
+        "remainingCredits": { "type": "integer" },
+        "lastCreditResetDate": { "type": "string" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

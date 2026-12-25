@@ -172,6 +172,16 @@ fun VipMembershipScreen(
         } else ""
     }
 
+    val effectivePayment = remember(myanmarPaymentConfig) {
+        myanmarPaymentConfig.effectiveWithDefaults()
+    }
+    val remainingCredits = remember(vipEntitlement, sanitizedPlans) {
+        vipEntitlement.effectiveRemainingCredits(plans = sanitizedPlans)
+    }
+    val dailyCreditQuota = remember(vipEntitlement, sanitizedPlans) {
+        vipEntitlement.dailyCreditQuota(plans = sanitizedPlans)
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets.statusBars
@@ -231,7 +241,7 @@ fun VipMembershipScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Current Membership & Daily Usage Status
+                // 1. Current Membership & Daily Credits Status
                 val cardAccent = when {
                     isAdminUser || effectiveTier == VipTier.VIP_V3 -> VipProAccent
                     effectiveTier != VipTier.FREE -> VipGoldAccent
@@ -262,8 +272,8 @@ fun VipMembershipScreen(
                                 val subtitle = when {
                                     isAdminUser -> "Verified Admin · All features unlocked"
                                     effectiveTier != VipTier.FREE && expiryDateStr.isNotBlank() ->
-                                        "Active · ${vipEntitlement.remainingDays()} day(s) left (until $expiryDateStr)"
-                                    vipEntitlement.isExpired() -> "Previous VIP expired ($expiryDateStr) · Using Free daily limits"
+                                        "Active · ${vipEntitlement.remainingDurationLabel()} (until $expiryDateStr)"
+                                    vipEntitlement.isExpired() -> "Previous VIP expired ($expiryDateStr) · Renew below"
                                     else -> "Free tier · Upgrade via MMK Payment or VIP Key"
                                 }
                                 Text(
@@ -287,45 +297,23 @@ fun VipMembershipScreen(
                             }
                         }
 
-                        if (!isAdminUser) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = AmberWarning.copy(alpha = 0.11f),
-                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Block,
-                                        contentDescription = null,
-                                        tint = AmberWarning,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "VIP No Image Generation Policy: Paid VIP plans (v1, v2, v3) do NOT include AI image generation/editing. VIP unlocks expanded Chat, Burmese Voice, AI Video, Music & Recap.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                        Text(
-                            text = "Today's Usage (${dailyUsage.dateKey})",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        UsageProgressRow("AI Chat", dailyUsage.chatCount, activePlan.dailyChatLimit)
-                        UsageProgressRow("Burmese Live Voice", dailyUsage.voiceCount, activePlan.dailyVoiceLimit)
-                        UsageProgressRow("AI Video & Music", dailyUsage.videoCount, activePlan.dailyVideoLimit)
-                        UsageProgressRow("/recapvideo", dailyUsage.recapCount, activePlan.dailyRecapLimit)
+                        if (!isAdminUser && effectiveTier != VipTier.FREE && dailyCreditQuota > 0) {
+                            UsageProgressRow(
+                                label = "Daily Credits (${dailyUsage.dateKey}) · Refreshes daily",
+                                used = (dailyCreditQuota - remainingCredits).coerceIn(0, dailyCreditQuota),
+                                limit = dailyCreditQuota,
+                                customValueLabel = "$remainingCredits / $dailyCreditQuota Credits left"
+                            )
+                        } else if (!isAdminUser) {
+                            UsageProgressRow(
+                                label = "Free Daily Access (${dailyUsage.dateKey})",
+                                used = dailyUsage.chatCount,
+                                limit = activePlan.dailyChatLimit,
+                                customValueLabel = "${(activePlan.dailyChatLimit - dailyUsage.chatCount).coerceAtLeast(0)} / ${activePlan.dailyChatLimit} starter chats"
+                            )
+                        }
                     }
                 }
 
@@ -469,9 +457,9 @@ fun VipMembershipScreen(
                                         }
                                     }
                                     Text(
-                                        text = "${plan.durationDays} days · VIP No Image Generation",
+                                        text = "${plan.durationDays} day · ${plan.dailyCreditAllocation} Daily Credits",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = AmberWarning
+                                        color = tierColor
                                     )
                                 }
                                 Text(
@@ -482,27 +470,13 @@ fun VipMembershipScreen(
                                 )
                             }
 
-                            Text(
-                                text = plan.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                PlanFeaturePill("${plan.dailyChatLimit} Chat/day")
-                                PlanFeaturePill("${plan.dailyVoiceLimit} Voice/day")
-                                PlanFeaturePill(
-                                    if (plan.allowsVideoAndMusic) "${plan.dailyVideoLimit} Video & Music/day"
-                                    else "No Video / Music"
-                                )
-                                PlanFeaturePill(
-                                    if (plan.allowsMultiHourRecap) "${plan.dailyRecapLimit} Multi-Hr Recap/day"
-                                    else "${plan.dailyRecapLimit} Recap/day"
-                                )
-                                PlanFeaturePill("No Image Gen", isRestriction = true)
+                                plan.summaryFeatureLines().forEach { featureLabel ->
+                                    PlanFeaturePill(featureLabel)
+                                }
                             }
 
                             Button(
@@ -555,61 +529,60 @@ fun VipMembershipScreen(
                             )
                         }
 
-                        if (myanmarPaymentConfig.hasConfiguredAccounts()) {
+                        if (effectivePayment.hasConfiguredAccounts()) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (myanmarPaymentConfig.kbzPayNumber.isNotBlank()) {
+                                if (effectivePayment.kbzPayNumber.isNotBlank()) {
                                     PaymentReceiverRow(
                                         channel = "KBZPay",
-                                        accountName = myanmarPaymentConfig.kbzPayName,
-                                        accountNumber = myanmarPaymentConfig.kbzPayNumber,
-                                        onCopy = { num ->
+                                        accountName = effectivePayment.kbzPayName,
+                                        accountNumber = effectivePayment.kbzPayNumber,
+                                        onCopyNumber = { num ->
                                             copyTextToClipboard(context, "KBZPay Number", num)
-                                            scope.launch { snackbarHostState.showSnackbar("Copied KBZPay number") }
+                                            scope.launch { snackbarHostState.showSnackbar("Copied KBZPay phone: $num") }
+                                        },
+                                        onCopyName = { accName ->
+                                            copyTextToClipboard(context, "KBZPay Account Name", accName)
+                                            scope.launch { snackbarHostState.showSnackbar("Copied account name: $accName") }
                                         }
                                     )
                                 }
-                                if (myanmarPaymentConfig.wavePayNumber.isNotBlank()) {
+                                if (effectivePayment.wavePayNumber.isNotBlank()) {
                                     PaymentReceiverRow(
                                         channel = "WavePay",
-                                        accountName = myanmarPaymentConfig.wavePayName,
-                                        accountNumber = myanmarPaymentConfig.wavePayNumber,
-                                        onCopy = { num ->
+                                        accountName = effectivePayment.wavePayName,
+                                        accountNumber = effectivePayment.wavePayNumber,
+                                        onCopyNumber = { num ->
                                             copyTextToClipboard(context, "WavePay Number", num)
-                                            scope.launch { snackbarHostState.showSnackbar("Copied WavePay number") }
+                                            scope.launch { snackbarHostState.showSnackbar("Copied WavePay phone: $num") }
+                                        },
+                                        onCopyName = { accName ->
+                                            copyTextToClipboard(context, "WavePay Account Name", accName)
+                                            scope.launch { snackbarHostState.showSnackbar("Copied account name: $accName") }
                                         }
                                     )
                                 }
-                                if (myanmarPaymentConfig.bankAccountNumber.isNotBlank()) {
+                                if (effectivePayment.bankAccountNumber.isNotBlank()) {
                                     PaymentReceiverRow(
-                                        channel = myanmarPaymentConfig.bankName.ifBlank { "Bank Transfer" },
-                                        accountName = myanmarPaymentConfig.bankAccountName,
-                                        accountNumber = myanmarPaymentConfig.bankAccountNumber,
-                                        onCopy = { num ->
+                                        channel = effectivePayment.bankName.ifBlank { "Bank Transfer" },
+                                        accountName = effectivePayment.bankAccountName,
+                                        accountNumber = effectivePayment.bankAccountNumber,
+                                        onCopyNumber = { num ->
                                             copyTextToClipboard(context, "Bank Account", num)
                                             scope.launch { snackbarHostState.showSnackbar("Copied bank account number") }
+                                        },
+                                        onCopyName = { accName ->
+                                            copyTextToClipboard(context, "Bank Account Name", accName)
+                                            scope.launch { snackbarHostState.showSnackbar("Copied account name: $accName") }
                                         }
                                     )
                                 }
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Admin has not published KBZPay / WavePay receiver details yet. Contact Admin or redeem a VIP Key above.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
-                                )
                             }
                         }
 
-                        if (myanmarPaymentConfig.instructions.isNotBlank()) {
+                        if (effectivePayment.instructions.isNotBlank()) {
                             Text(
-                                text = myanmarPaymentConfig.instructions,
-                                style = MaterialTheme.typography.bodySmall.withMyanmarSupport(myanmarPaymentConfig.instructions),
+                                text = effectivePayment.instructions,
+                                style = MaterialTheme.typography.bodySmall.withMyanmarSupport(effectivePayment.instructions),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -717,7 +690,7 @@ fun VipMembershipScreen(
                                     }
                                 }
                             },
-                            enabled = !actionInFlight && transactionRefInput.trim().length >= 2,
+                            enabled = !actionInFlight && (selectedReceiptUri != null || transactionRefInput.trim().length >= 2),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -829,7 +802,12 @@ fun VipMembershipScreen(
 }
 
 @Composable
-private fun UsageProgressRow(label: String, used: Int, limit: Int) {
+private fun UsageProgressRow(
+    label: String,
+    used: Int,
+    limit: Int,
+    customValueLabel: String? = null
+) {
     val safeLimit = limit.coerceAtLeast(1)
     val frac = (used.toFloat() / safeLimit.toFloat()).coerceIn(0f, 1f)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -843,14 +821,14 @@ private fun UsageProgressRow(label: String, used: Int, limit: Int) {
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = if (limit <= 0) "Not in tier" else "$used / $limit today",
+                text = customValueLabel ?: if (limit <= 0) "Not in tier" else "$used / $limit today",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = StudioMonoFamily,
-                color = if (limit <= 0 || used >= limit) AmberWarning else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (limit <= 0 || used >= limit) AmberWarning else EmeraldSuccess
             )
         }
         LinearProgressIndicator(
-            progress = { if (limit <= 0) 0f else frac },
+            progress = { if (limit <= 0) 0f else (1f - frac).coerceIn(0f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
@@ -885,7 +863,8 @@ private fun PaymentReceiverRow(
     channel: String,
     accountName: String,
     accountNumber: String,
-    onCopy: (String) -> Unit
+    onCopyNumber: (String) -> Unit,
+    onCopyName: (String) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -893,49 +872,91 @@ private fun PaymentReceiverRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AccountBalance,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Column {
-                    Text(
-                        text = if (accountName.isNotBlank()) "$channel · $accountName" else channel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AccountBalance,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = accountNumber,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = StudioMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                    Column {
+                        Text(
+                            text = channel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = accountNumber,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = StudioMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onCopyNumber(accountNumber) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_payment_phone_${channel.lowercase()}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy $channel phone number",
+                        modifier = Modifier.size(15.dp)
                     )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Copy Phone", style = MaterialTheme.typography.labelSmall)
                 }
             }
-            IconButton(
-                onClick = { onCopy(accountNumber) },
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy $channel account"
-                )
+
+            if (accountName.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = accountName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { onCopyName(accountName) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("copy_payment_name_${channel.lowercase()}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy $channel account name",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Copy Name", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
         }
     }

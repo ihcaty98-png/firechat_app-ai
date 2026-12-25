@@ -184,7 +184,11 @@ private data class LocalVipEntitlementData(
     val userId: String = "",
     val email: String = "",
     val vipTier: String = VipTier.FREE.id,
+    val activatedAtMs: Long = 0L,
     val vipExpiresAtMs: Long = 0L,
+    val dailyCreditAllocation: Int = 0,
+    val remainingCredits: Int = 0,
+    val lastCreditResetDate: String = "",
     val vipActivationSource: String = VipActivationSource.NONE.name,
     val vipKeyCode: String = "",
     val activatedByEmail: String = "",
@@ -196,7 +200,11 @@ private data class LocalVipEntitlementData(
         userId = userId,
         email = email,
         vipTier = vipTier,
+        activatedAtMs = activatedAtMs,
         vipExpiresAtMs = vipExpiresAtMs,
+        dailyCreditAllocation = dailyCreditAllocation,
+        remainingCredits = remainingCredits,
+        lastCreditResetDate = lastCreditResetDate,
         vipActivationSource = vipActivationSource,
         vipKeyCode = vipKeyCode,
         activatedByEmail = activatedByEmail,
@@ -210,7 +218,11 @@ private fun VipEntitlement.toLocalVipEntitlement(): LocalVipEntitlementData = Lo
     userId = userId,
     email = email,
     vipTier = vipTier,
+    activatedAtMs = activatedAtMs,
     vipExpiresAtMs = vipExpiresAtMs,
+    dailyCreditAllocation = dailyCreditAllocation,
+    remainingCredits = remainingCredits,
+    lastCreditResetDate = lastCreditResetDate,
     vipActivationSource = vipActivationSource,
     vipKeyCode = vipKeyCode,
     activatedByEmail = activatedByEmail,
@@ -476,6 +488,7 @@ class StudioRepository(
                     val telegramAllowExtraction = enabledRaw[SharedAdminConfig.TELEGRAM_EXTRACT_FLAG] ?: true
                     val telegramAllowVoiceAudio = enabledRaw[SharedAdminConfig.TELEGRAM_VOICE_FLAG] ?: true
                     val telegramAllowMusic = enabledRaw[SharedAdminConfig.TELEGRAM_MUSIC_FLAG] ?: true
+                    val autoModelRoutingEnabled = enabledRaw[SharedAdminConfig.AUTO_MODEL_ROUTING_FLAG] ?: true
                     val cleanEnabled = enabledRaw.filterKeys { !it.startsWith("__") }
 
                     val modelsRaw = (snapshot.get("defaultModelOverrides") as? Map<*, *>)
@@ -524,6 +537,9 @@ class StudioRepository(
                     val geminiAgentWorkspaceMarkdown = modelsRaw[SharedAdminConfig.GEMINI_AGENT_AGENTS_MD_META].orEmpty()
                     val geminiAgentRepoUrl = modelsRaw[SharedAdminConfig.GEMINI_AGENT_REPO_META].orEmpty()
                     val googleWorkspaceOAuthClientId = modelsRaw[SharedAdminConfig.GOOGLE_WORKSPACE_OAUTH_CLIENT_ID_META].orEmpty()
+                    val googleWorkspaceRedirectUri = com.example.data.repository.GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(
+                        modelsRaw[SharedAdminConfig.GOOGLE_WORKSPACE_REDIRECT_URI_META].orEmpty()
+                    )
                     val loginBackgroundVideoUrl = modelsRaw[SharedAdminConfig.LOGIN_BG_VIDEO_URL_META].orEmpty()
                     val telegramBotToken = ""
                     val telegramBotUsername = modelsRaw[SharedAdminConfig.TELEGRAM_BOT_USERNAME_META].orEmpty()
@@ -536,7 +552,7 @@ class StudioRepository(
                     val myanmarPaymentConfig = runCatching {
                         if (myanmarPaymentJson.isBlank()) MyanmarPaymentConfig()
                         else json.decodeFromString<MyanmarPaymentConfig>(myanmarPaymentJson)
-                    }.getOrDefault(MyanmarPaymentConfig())
+                    }.getOrDefault(MyanmarPaymentConfig()).effectiveWithDefaults()
                     val cleanModels = modelsRaw.filterKeys { !it.startsWith("__") }
 
                     val poolsJson = snapshot.getString("sharedKeyPoolsJson").orEmpty()
@@ -551,6 +567,7 @@ class StudioRepository(
                         allowImageGeneration = allowImageGen,
                         allowBurmeseRecap = allowBurmeseRecap,
                         allowVideoWorkflows = allowVideoWorkflows,
+                        autoModelRoutingEnabled = autoModelRoutingEnabled,
                         makeCodeInstructions = makeCodeInstructions,
                         sharedRuncrateEnabled = sharedRuncrateEnabled,
                         sharedRuncrateUrl = sharedRuncrateUrl,
@@ -570,6 +587,7 @@ class StudioRepository(
                         geminiAgentWorkspaceMarkdown = geminiAgentWorkspaceMarkdown,
                         geminiAgentRepoUrl = geminiAgentRepoUrl,
                         googleWorkspaceOAuthClientId = googleWorkspaceOAuthClientId,
+                        googleWorkspaceRedirectUri = googleWorkspaceRedirectUri,
                         loginBackgroundVideoUrl = loginBackgroundVideoUrl,
                         telegramBotToken = telegramBotToken,
                         telegramBotEnabled = telegramBotEnabled,
@@ -624,6 +642,7 @@ class StudioRepository(
                 put(SharedAdminConfig.TELEGRAM_EXTRACT_FLAG, config.telegramAllowExtraction)
                 put(SharedAdminConfig.TELEGRAM_VOICE_FLAG, config.telegramAllowVoiceAudio)
                 put(SharedAdminConfig.TELEGRAM_MUSIC_FLAG, config.telegramAllowMusic)
+                put(SharedAdminConfig.AUTO_MODEL_ROUTING_FLAG, config.autoModelRoutingEnabled)
             }
             val encodedModels = config.defaultModelOverrides.filterKeys { !it.startsWith("__") }.toMutableMap().apply {
                 val cleanInstructions = config.makeCodeInstructions.trim().take(2500)
@@ -685,6 +704,10 @@ class StudioRepository(
                 if (config.googleWorkspaceOAuthClientId.isNotBlank()) {
                     put(SharedAdminConfig.GOOGLE_WORKSPACE_OAUTH_CLIENT_ID_META, config.googleWorkspaceOAuthClientId.trim().take(240))
                 }
+                val canonicalRedirect = com.example.data.repository.GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(
+                    config.googleWorkspaceRedirectUri
+                )
+                put(SharedAdminConfig.GOOGLE_WORKSPACE_REDIRECT_URI_META, canonicalRedirect)
                 if (config.loginBackgroundVideoUrl.isNotBlank()) {
                     put(SharedAdminConfig.LOGIN_BG_VIDEO_URL_META, config.loginBackgroundVideoUrl.trim().take(600))
                 }
@@ -695,7 +718,10 @@ class StudioRepository(
                 remove(SharedAdminConfig.TELEGRAM_BOT_TOKEN_META)
                 val sanitizedVipPlans = VipMembershipPolicy.sanitizePlans(config.vipPlans)
                 put(SharedAdminConfig.VIP_PLANS_CONFIG_META, json.encodeToString(sanitizedVipPlans).take(12000))
-                put(SharedAdminConfig.MYANMAR_PAYMENT_CONFIG_META, json.encodeToString(config.myanmarPaymentConfig).take(48000))
+                put(
+                    SharedAdminConfig.MYANMAR_PAYMENT_CONFIG_META,
+                    json.encodeToString(config.myanmarPaymentConfig.effectiveWithDefaults()).take(48000)
+                )
             }
             val adminEmail = com.example.core.resolveAllUserEmails(appContext, user)
                 .firstOrNull { SharedAdminConfig.isAdminEmail(it) }
@@ -1196,12 +1222,14 @@ class StudioRepository(
         userName: String,
         durationDays: Int
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanRef = transactionRef.trim().take(120)
-        if (cleanRef.length < 2) {
-            return@withContext Result.failure(IllegalArgumentException("Enter a valid payment transaction reference / last digits."))
+        val rawRef = transactionRef.trim().take(120)
+        val hasReceipt = receiptBase64.isNotBlank()
+        if (rawRef.length < 2 && !hasReceipt) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a payment transaction ID or attach a payment receipt screenshot."))
         }
+        val cleanRef = if (rawRef.length >= 2) rawRef else "RCPT-${System.currentTimeMillis().toString().takeLast(6)}"
         if (requestedTier == VipTier.FREE) {
-            return@withContext Result.failure(IllegalArgumentException("Select a VIP tier (VIP v1, VIP v2, or VIP v3)."))
+            return@withContext Result.failure(IllegalArgumentException("Select a VIP tier (Vip v1, Vip v2, or Vip v3)."))
         }
         val currentUser = auth.currentUser
             ?: return@withContext Result.failure(IllegalStateException("Sign in with Google before submitting a VIP payment request."))
@@ -1324,6 +1352,8 @@ class StudioRepository(
                     val requestedTier = VipTier.fromRaw(reqObj.requestedTier)
                     val baseMs = if (existingTier == requestedTier && existingExpiry > nowMs) existingExpiry else nowMs
                     val newExpiryMs = baseMs + grantedDays.toLong() * 86_400_000L
+                    val planAlloc = VipMembershipPolicy.planFor(requestedTier, VipMembershipPolicy.defaultPlans()).dailyCreditAllocation
+                    val todayKey = VipMembershipPolicy.todayDateKey(nowMs)
                     val resolvedNote = adminNote.trim().ifBlank { "Approved MMK ${reqObj.paymentMethod} (${reqObj.transactionRef})" }.take(500)
                     if (existingEntSnap.exists()) {
                         tx.update(
@@ -1331,7 +1361,11 @@ class StudioRepository(
                             mapOf(
                                 "email" to normEmail,
                                 "vipTier" to requestedTier.id,
+                                "activatedAtMs" to nowMs,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to VipActivationSource.ADMIN_APPROVAL.name,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1347,7 +1381,11 @@ class StudioRepository(
                                 "userId" to reqObj.userId,
                                 "email" to normEmail,
                                 "vipTier" to requestedTier.id,
+                                "activatedAtMs" to nowMs,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to VipActivationSource.ADMIN_APPROVAL.name,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1365,7 +1403,11 @@ class StudioRepository(
                                 emailRef,
                                 mapOf(
                                     "vipTier" to requestedTier.id,
+                                    "activatedAtMs" to nowMs,
                                     "vipExpiresAtMs" to newExpiryMs,
+                                    "dailyCreditAllocation" to planAlloc,
+                                    "remainingCredits" to planAlloc,
+                                    "lastCreditResetDate" to todayKey,
                                     "vipActivationSource" to VipActivationSource.ADMIN_APPROVAL.name,
                                     "vipKeyCode" to "",
                                     "activatedByEmail" to adminEmail,
@@ -1381,7 +1423,11 @@ class StudioRepository(
                                     "userId" to emailDocId,
                                     "email" to normEmail,
                                     "vipTier" to requestedTier.id,
+                                    "activatedAtMs" to nowMs,
                                     "vipExpiresAtMs" to newExpiryMs,
+                                    "dailyCreditAllocation" to planAlloc,
+                                    "remainingCredits" to planAlloc,
+                                    "lastCreditResetDate" to todayKey,
                                     "vipActivationSource" to VipActivationSource.ADMIN_APPROVAL.name,
                                     "vipKeyCode" to "",
                                     "activatedByEmail" to adminEmail,
@@ -1400,7 +1446,11 @@ class StudioRepository(
                         userId = reqObj.userId,
                         email = normEmail,
                         vipTier = requestedTier.id,
+                        activatedAtMs = nowMs,
                         vipExpiresAtMs = newExpiryMs,
+                        dailyCreditAllocation = planAlloc,
+                        remainingCredits = planAlloc,
+                        lastCreditResetDate = todayKey,
                         vipActivationSource = VipActivationSource.ADMIN_APPROVAL.name,
                         vipKeyCode = "",
                         activatedByEmail = adminEmail,
@@ -1588,6 +1638,9 @@ class StudioRepository(
             val nowMs = System.currentTimeMillis()
             val cleanDays = durationDays.coerceIn(1, 3650)
             val newExpiryMs = if (tier == VipTier.FREE) 0L else nowMs + cleanDays.toLong() * 86_400_000L
+            val planAlloc = if (tier == VipTier.FREE) 0 else VipMembershipPolicy.planFor(tier, VipMembershipPolicy.defaultPlans()).dailyCreditAllocation
+            val todayKey = if (tier == VipTier.FREE) "" else VipMembershipPolicy.todayDateKey(nowMs)
+            val activatedAt = if (tier == VipTier.FREE) 0L else nowMs
             val source = if (tier == VipTier.FREE) VipActivationSource.NONE.name else VipActivationSource.ADMIN_DIRECT.name
             val userEmail = VipMembershipPolicy.normalizeEmail(
                 targetEmail.ifBlank {
@@ -1613,7 +1666,11 @@ class StudioRepository(
                         mapOf(
                             "email" to effectiveEmail,
                             "vipTier" to tier.id,
+                            "activatedAtMs" to activatedAt,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to source,
                             "vipKeyCode" to "",
                             "activatedByEmail" to adminEmail,
@@ -1629,7 +1686,11 @@ class StudioRepository(
                             "userId" to cleanUid,
                             "email" to effectiveEmail,
                             "vipTier" to tier.id,
+                            "activatedAtMs" to activatedAt,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to source,
                             "vipKeyCode" to "",
                             "activatedByEmail" to adminEmail,
@@ -1646,7 +1707,11 @@ class StudioRepository(
                             emailDocRef,
                             mapOf(
                                 "vipTier" to tier.id,
+                                "activatedAtMs" to activatedAt,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to source,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1662,7 +1727,11 @@ class StudioRepository(
                                 "userId" to emailDocId,
                                 "email" to userEmail,
                                 "vipTier" to tier.id,
+                                "activatedAtMs" to activatedAt,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to source,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1681,7 +1750,11 @@ class StudioRepository(
                 userId = cleanUid,
                 email = userEmail,
                 vipTier = tier.id,
+                activatedAtMs = activatedAt,
                 vipExpiresAtMs = newExpiryMs,
+                dailyCreditAllocation = planAlloc,
+                remainingCredits = planAlloc,
+                lastCreditResetDate = todayKey,
                 vipActivationSource = source,
                 vipKeyCode = "",
                 activatedByEmail = adminEmail,
@@ -1726,6 +1799,9 @@ class StudioRepository(
             val nowMs = System.currentTimeMillis()
             val cleanDays = durationDays.coerceIn(1, 3650)
             val newExpiryMs = if (tier == VipTier.FREE) 0L else nowMs + cleanDays.toLong() * 86_400_000L
+            val planAlloc = if (tier == VipTier.FREE) 0 else VipMembershipPolicy.planFor(tier, VipMembershipPolicy.defaultPlans()).dailyCreditAllocation
+            val todayKey = if (tier == VipTier.FREE) "" else VipMembershipPolicy.todayDateKey(nowMs)
+            val activatedAt = if (tier == VipTier.FREE) 0L else nowMs
             val source = if (tier == VipTier.FREE) VipActivationSource.NONE.name else VipActivationSource.ADMIN_DIRECT.name
             val resolvedNote = note.trim().ifBlank {
                 if (tier == VipTier.FREE) "Revoked / Reset to Free by Admin" else "Activated by Admin for $cleanEmail (${tier.displayName})"
@@ -1735,7 +1811,11 @@ class StudioRepository(
                 userId = emailDocId,
                 email = cleanEmail,
                 vipTier = tier.id,
+                activatedAtMs = activatedAt,
                 vipExpiresAtMs = newExpiryMs,
+                dailyCreditAllocation = planAlloc,
+                remainingCredits = planAlloc,
+                lastCreditResetDate = todayKey,
                 vipActivationSource = source,
                 vipKeyCode = "",
                 activatedByEmail = adminEmail,
@@ -1764,7 +1844,11 @@ class StudioRepository(
                         emailDocRef,
                         mapOf(
                             "vipTier" to tier.id,
+                            "activatedAtMs" to activatedAt,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to source,
                             "vipKeyCode" to "",
                             "activatedByEmail" to adminEmail,
@@ -1780,7 +1864,11 @@ class StudioRepository(
                             "userId" to emailDocId,
                             "email" to cleanEmail,
                             "vipTier" to tier.id,
+                            "activatedAtMs" to activatedAt,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to source,
                             "vipKeyCode" to "",
                             "activatedByEmail" to adminEmail,
@@ -1798,7 +1886,11 @@ class StudioRepository(
                             mapOf(
                                 "email" to cleanEmail,
                                 "vipTier" to tier.id,
+                                "activatedAtMs" to activatedAt,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to source,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1814,7 +1906,11 @@ class StudioRepository(
                                 "userId" to uid,
                                 "email" to cleanEmail,
                                 "vipTier" to tier.id,
+                                "activatedAtMs" to activatedAt,
                                 "vipExpiresAtMs" to newExpiryMs,
+                                "dailyCreditAllocation" to planAlloc,
+                                "remainingCredits" to planAlloc,
+                                "lastCreditResetDate" to todayKey,
                                 "vipActivationSource" to source,
                                 "vipKeyCode" to "",
                                 "activatedByEmail" to adminEmail,
@@ -1964,6 +2060,8 @@ class StudioRepository(
                 val baseMs = if (existingExpiry > nowMs) existingExpiry else nowMs
                 val newExpiryMs = baseMs + keyRecord.durationDays.toLong() * 86_400_000L
                 val grantedTier = VipTier.fromRaw(keyRecord.tier)
+                val planAlloc = VipMembershipPolicy.planFor(grantedTier, VipMembershipPolicy.defaultPlans()).dailyCreditAllocation
+                val todayKey = VipMembershipPolicy.todayDateKey(nowMs)
 
                 tx.update(
                     keyRef,
@@ -1981,7 +2079,11 @@ class StudioRepository(
                         mapOf(
                             "email" to userEmail,
                             "vipTier" to grantedTier.id,
+                            "activatedAtMs" to nowMs,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to VipActivationSource.KEY_REDEMPTION.name,
                             "vipKeyCode" to code,
                             "activatedByEmail" to keyRecord.createdByEmail,
@@ -1997,7 +2099,11 @@ class StudioRepository(
                             "userId" to uid,
                             "email" to userEmail,
                             "vipTier" to grantedTier.id,
+                            "activatedAtMs" to nowMs,
                             "vipExpiresAtMs" to newExpiryMs,
+                            "dailyCreditAllocation" to planAlloc,
+                            "remainingCredits" to planAlloc,
+                            "lastCreditResetDate" to todayKey,
                             "vipActivationSource" to VipActivationSource.KEY_REDEMPTION.name,
                             "vipKeyCode" to code,
                             "activatedByEmail" to keyRecord.createdByEmail,
@@ -2013,7 +2119,11 @@ class StudioRepository(
                     userId = uid,
                     email = userEmail,
                     vipTier = grantedTier.id,
+                    activatedAtMs = nowMs,
                     vipExpiresAtMs = newExpiryMs,
+                    dailyCreditAllocation = planAlloc,
+                    remainingCredits = planAlloc,
+                    lastCreditResetDate = todayKey,
                     vipActivationSource = VipActivationSource.KEY_REDEMPTION.name,
                     vipKeyCode = code,
                     activatedByEmail = keyRecord.createdByEmail,
@@ -2056,6 +2166,70 @@ class StudioRepository(
             }
             Result.failure(mappedError)
         }
+    }
+
+    suspend fun syncAndPersistVipDailyCredits(
+        userId: String,
+        currentEnt: VipEntitlement,
+        plans: List<VipPlanConfig>
+    ): VipEntitlement = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val synced = currentEnt.syncDailyCredits(nowMs = nowMs, plans = plans)
+        if (synced.remainingCredits == currentEnt.remainingCredits &&
+            synced.lastCreditResetDate == currentEnt.lastCreditResetDate &&
+            synced.dailyCreditAllocation == currentEnt.dailyCreditAllocation
+        ) {
+            return@withContext synced
+        }
+        val uidKey = if (isLocalMode(userId)) LOCAL_GUEST_UID else userId
+        mutateLocalStore { store ->
+            store.copy(vipEntitlementsByUid = store.vipEntitlementsByUid + (uidKey to synced.toLocalVipEntitlement()))
+        }
+        if (!isLocalMode(userId) && currentEnt.effectiveTier(nowMs) != VipTier.FREE) {
+            val uid = auth.currentUser?.uid
+            if (uid == userId && synced.lastCreditResetDate != currentEnt.lastCreditResetDate) {
+                runCatching {
+                    db.collection("vip_entitlements").document(uid).update(
+                        mapOf(
+                            "remainingCredits" to synced.remainingCredits,
+                            "lastCreditResetDate" to synced.lastCreditResetDate
+                        )
+                    ).await()
+                }
+            }
+        }
+        synced
+    }
+
+    suspend fun consumeVipDailyCredits(
+        userId: String,
+        currentEnt: VipEntitlement,
+        cost: Int,
+        plans: List<VipPlanConfig>
+    ): VipEntitlement = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (currentEnt.effectiveTier(nowMs) == VipTier.FREE) {
+            return@withContext currentEnt.syncDailyCredits(nowMs = nowMs, plans = plans)
+        }
+        val afterConsume = currentEnt.consumeDailyCredits(cost = cost, nowMs = nowMs, plans = plans)
+        val uidKey = if (isLocalMode(userId)) LOCAL_GUEST_UID else userId
+        mutateLocalStore { store ->
+            store.copy(vipEntitlementsByUid = store.vipEntitlementsByUid + (uidKey to afterConsume.toLocalVipEntitlement()))
+        }
+        if (!isLocalMode(userId)) {
+            val uid = auth.currentUser?.uid
+            if (uid == userId) {
+                runCatching {
+                    db.collection("vip_entitlements").document(uid).update(
+                        mapOf(
+                            "remainingCredits" to afterConsume.remainingCredits,
+                            "lastCreditResetDate" to afterConsume.lastCreditResetDate
+                        )
+                    ).await()
+                }
+            }
+        }
+        afterConsume
     }
 
     fun observeSessions(

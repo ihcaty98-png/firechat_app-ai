@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -151,18 +150,8 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.signOut
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AcetateLayerItem
@@ -208,16 +197,21 @@ import com.example.ui.components.classifyArtifactMimeType
 import com.example.ui.components.ByokSettingsModal
 import com.example.ui.components.ClaudeEditorialContent
 import com.example.ui.components.ClaySurface
+import com.example.ui.components.ComposerControlStrip
 import com.example.ui.components.DocumentDiffEditorModal
 import com.example.ui.components.DownloadableArtifactCard
 import com.example.ui.components.FollowUpSuggestionPillsRow
 import com.example.ui.components.EmbeddedBrowserPanel
 import com.example.ui.components.InteractiveGuideOverlay
 import com.example.ui.components.MultiAgentTeamCard
+import com.example.ui.components.OfflineConnectivityBanner
+import com.example.ui.components.SharedMessageLinkViewerDialog
 import com.example.ui.components.TeamPanelContent
+import com.example.ui.components.UserInlineVideoPlayerCard
 import com.example.ui.components.WorkspaceBridgeDialog
 import com.example.ui.components.InlineAdbSetupCard
 import com.example.ui.components.InlineAnimatedReelCard
+import com.example.ui.components.InlineAudioPlayerCard
 import com.example.ui.components.InlineCommandApprovalCard
 import com.example.ui.components.InlineErrorMessageCard
 import com.example.ui.components.InlineInteractivePdfCard
@@ -237,9 +231,12 @@ import com.example.ui.components.PdfMultiPagePreviewModal
 import com.example.ui.components.PersonalPreferencesDialog
 import com.example.ui.components.PluginsScreen
 import com.example.ui.components.ProfileAndSettingsScreen
+import com.example.ui.components.ResponseConfidenceAndFeedbackToolbar
+import com.example.ui.components.ResponseDataVisualsCard
 import com.example.ui.components.ScheduledAutoTasksSheet
 import com.example.ui.components.StarburstFlameEmblem
 import com.example.ui.components.StickerPressCard
+import com.example.ui.components.StreamingThinkingIndicatorCard
 import com.example.ui.components.StudioCoinBadge
 import com.example.ui.components.SystemArchitectureScreen
 import com.example.ui.components.UnifiedChatboxBar
@@ -376,8 +373,22 @@ fun MainStudioScreen(
     val teamPanelOpen by viewModel.teamPanelOpen.collectAsStateWithLifecycle()
     val interactiveGuideState by viewModel.interactiveGuideState.collectAsStateWithLifecycle()
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
+    val isNetworkOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
+    val queuedOfflinePrompt by viewModel.queuedOfflinePrompt.collectAsStateWithLifecycle()
+    val streamingMessageState by viewModel.streamingMessageState.collectAsStateWithLifecycle()
+    val liveCallCameraState by viewModel.liveCallCameraState.collectAsStateWithLifecycle()
+    val pinnedMessageIds by viewModel.pinnedMessageIds.collectAsStateWithLifecycle()
+    val messageFeedback by viewModel.messageFeedback.collectAsStateWithLifecycle()
+    val translatedMessages by viewModel.translatedMessages.collectAsStateWithLifecycle()
+    val translatingMessageIds by viewModel.translatingMessageIds.collectAsStateWithLifecycle()
     val vipIsExpired = remember(vipEntitlement) { vipEntitlement.isExpired() }
     val vipRemainingDays = remember(vipEntitlement) { vipEntitlement.remainingDays() }
+    val vipRemainingCredits = remember(vipEntitlement, byokSettings.sharedAdminConfig.vipPlans) {
+        vipEntitlement.effectiveRemainingCredits(plans = byokSettings.sharedAdminConfig.vipPlans)
+    }
+    val vipDailyCreditQuota = remember(vipEntitlement, byokSettings.sharedAdminConfig.vipPlans) {
+        vipEntitlement.dailyCreditQuota(plans = byokSettings.sharedAdminConfig.vipPlans)
+    }
 
     var inputText by remember { mutableStateOf("") }
     var drawerSearchQuery by remember { mutableStateOf("") }
@@ -743,9 +754,13 @@ fun MainStudioScreen(
         val resolvedOAuthClientId = remember(byokSettings.sharedAdminConfig.googleWorkspaceOAuthClientId) {
             viewModel.resolveGoogleOAuthClientId()
         }
+        val resolvedOAuthRedirectUri = remember(byokSettings.sharedAdminConfig.googleWorkspaceRedirectUri) {
+            viewModel.resolveGoogleOAuthRedirectUri()
+        }
         PluginsScreen(
             pluginsState = googlePluginsState,
             configuredOAuthClientId = resolvedOAuthClientId,
+            configuredRedirectUri = resolvedOAuthRedirectUri,
             isAdminUser = isAdminUser,
             authorizingTargetLabel = authorizingPluginTarget,
             globalPluginError = globalPluginError,
@@ -838,6 +853,8 @@ fun MainStudioScreen(
             effectiveVipTier = effectiveVipTier,
             vipRemainingDays = vipRemainingDays,
             vipIsExpired = vipIsExpired,
+            remainingCredits = vipRemainingCredits,
+            dailyCreditQuota = vipDailyCreditQuota,
             onSelectTheme = { viewModel.updateThemePreference(it) },
             onToggleAutoSpeak = { enabled ->
                 viewModel.updateVoiceStudioSettings { it.copy(speakRepliesAutomatically = enabled) }
@@ -934,10 +951,33 @@ fun MainStudioScreen(
                             StarburstFlameEmblem(size = 28.dp, animateSpin = false)
                             Text("Firechat ai", style = MaterialTheme.typography.headlineSmall)
                         }
-                        StudioCoinBadge(
-                            coinCount = byokSettings.coinBalance,
-                            onClick = { showCoinInfoDialog = true }
-                        )
+                        if (isAdminUser) {
+                            StudioCoinBadge(
+                                coinCount = byokSettings.coinBalance,
+                                onClick = { showCoinInfoDialog = true }
+                            )
+                        } else if (effectiveVipTier != VipTier.FREE && vipDailyCreditQuota > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFFD97706).copy(alpha = 0.16f),
+                                border = BorderStroke(0.75.dp, Color(0xFFD97706).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        scope.launch { drawerState.close() }
+                                        showVipMembershipScreen = true
+                                    }
+                            ) {
+                                Text(
+                                    text = "$vipRemainingCredits Cr",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFBBF24),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
 
                     NavigationDrawerItem(
@@ -1172,8 +1212,10 @@ fun MainStudioScreen(
                                     text = when {
                                         vipIsExpired -> "Expired · Tap to renew with MMK or VIP Key"
                                         effectiveVipTier == VipTier.FREE -> "Tap to enter VIP Key or view MMK plans"
-                                        vipRemainingDays > 0 -> "$vipRemainingDays day(s) remaining · No Image Gen"
-                                        else -> "Active tier · No Image Gen"
+                                        vipRemainingDays > 0 && vipDailyCreditQuota > 0 ->
+                                            "$vipRemainingDays day(s) left · $vipRemainingCredits/$vipDailyCreditQuota Credits"
+                                        vipRemainingDays > 0 -> "$vipRemainingDays day(s) left"
+                                        else -> "${effectiveVipTier.displayName} Active"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1679,6 +1721,18 @@ fun MainStudioScreen(
                             }
                         }
 
+                        OfflineConnectivityBanner(
+                            isOnline = isNetworkOnline,
+                            queuedRequest = queuedOfflinePrompt,
+                            onRetryQueued = {
+                                val expectedPrompt = queuedOfflinePrompt?.prompt?.trim().orEmpty()
+                                if (viewModel.retryQueuedOfflineRequest() && inputText.trim() == expectedPrompt) {
+                                    inputText = ""
+                                }
+                            },
+                            onDismissQueued = { viewModel.dismissQueuedOfflineRequest() }
+                        )
+
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1738,6 +1792,21 @@ fun MainStudioScreen(
                                     message = msg,
                                     isProChat = selectedTierMode == ChatTierMode.PRO_CHAT,
                                     isCopied = copiedMessageId == msg.id,
+                                    isPinned = msg.id in pinnedMessageIds,
+                                    feedbackVote = messageFeedback[msg.id],
+                                    translatedText = translatedMessages[msg.id],
+                                    isTranslating = msg.id in translatingMessageIds,
+                                    onTogglePin = { viewModel.togglePinMessage(msg.id) },
+                                    onSubmitFeedback = { rating, detail ->
+                                        viewModel.submitMessageFeedback(msg.id, rating, detail)
+                                    },
+                                    onToggleTranslate = { viewModel.translateMessageInPlace(msg) },
+                                    onQuoteReply = {
+                                        val excerpt = msg.text.trim().replace("\n", " ").take(180)
+                                        if (excerpt.isNotBlank()) {
+                                            inputText = if (inputText.isBlank()) "> $excerpt\n\n" else "> $excerpt\n\n$inputText"
+                                        }
+                                    },
                                     showApiKeyAction = false,
                                     onOpenSplitWorkspace = { payload ->
                                         viewModel.openLiveWorkspacePanel(payload)
@@ -1989,6 +2058,7 @@ fun MainStudioScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
+                                            StarburstFlameEmblem(size = 16.dp, animateSpin = true)
                                             Text(
                                                 text = "Firechat Ai",
                                                 style = MaterialTheme.typography.titleSmall.copy(
@@ -1998,10 +2068,14 @@ fun MainStudioScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        if (activeAgentSteps.isNotEmpty()) {
-                                            AgentStepTimelineCard(
-                                                steps = activeAgentSteps,
-                                                initiallyExpanded = true
+                                        if (!inlineMediaProgress.active) {
+                                            StreamingThinkingIndicatorCard(
+                                                streamState = streamingMessageState,
+                                                streamText = streamingReply.orEmpty(),
+                                                activeSteps = activeAgentSteps,
+                                                isProChat = selectedTierMode == ChatTierMode.PRO_CHAT,
+                                                isTeamRun = teamsModeEnabled || activeTeamRun != null,
+                                                isAdminUser = isAdminUser
                                             )
                                         }
                                         if (inlineMediaProgress.active) {
@@ -2025,14 +2099,53 @@ fun MainStudioScreen(
                                                 },
                                                 onOpenArtifact = { openArtifactInSidePanel(it) }
                                             )
-                                        } else if (!inlineMediaProgress.active) {
-                                            Text(
-                                                text = "Thinking…",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if (!autoFollowStream && listState.canScrollForward && (messages.isNotEmpty() || streamingReply != null)) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        autoFollowStream = true
+                                        scope.launch {
+                                            val target = if (streamingReply != null || inlineMediaProgress.active) {
+                                                messages.size
+                                            } else {
+                                                (messages.size - 1).coerceAtLeast(0)
+                                            }
+                                            listState.animateScrollToItem(target)
+                                        }
+                                    }
+                                    .testTag("jump_to_latest_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDownward,
+                                        contentDescription = "Jump to latest",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Jump to latest",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
                             }
                         }
@@ -2103,108 +2216,22 @@ fun MainStudioScreen(
                     onDismiss = { viewModel.dismissGuide() }
                 )
 
-                // Compact grouped Studio & Workflow pill strip strictly outside/above the clean input capsule
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ChatTierMode.entries.forEach { tier ->
-                        CompactStripPill(
-                            label = when (tier) {
-                                ChatTierMode.LOW_CHAT -> "Low"
-                                ChatTierMode.BALANCED_CHAT -> "Chat"
-                                ChatTierMode.PRO_CHAT -> "Pro"
-                                ChatTierMode.MAKE_CODE -> "MakeCode"
-                            },
-                            selected = selectedTierMode == tier,
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            onClick = { viewModel.selectChatTierMode(tier) },
-                            testTag = "strip_tier_${tier.name.lowercase()}"
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 2.dp)
-                            .width(1.dp)
-                            .height(16.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-                    )
-                    CompactStripPill(
-                        label = "1Pro Advisor",
-                        selected = selectedSpecialtyMode == StudioSpecialtyMode.ADVISOR_1PRO,
-                        accentColor = Color(0xFF0EA5E9),
-                        onClick = {
-                            viewModel.selectSpecialtyMode(
-                                if (selectedSpecialtyMode == StudioSpecialtyMode.ADVISOR_1PRO) StudioSpecialtyMode.NONE
-                                else StudioSpecialtyMode.ADVISOR_1PRO
-                            )
-                        },
-                        testTag = "strip_1pro_advisor"
-                    )
-                    CompactStripPill(
-                        label = "Prompt Idea",
-                        selected = selectedSpecialtyMode == StudioSpecialtyMode.PROMPT_IDEA,
-                        accentColor = Color(0xFFF59E0B),
-                        onClick = {
-                            viewModel.selectSpecialtyMode(
-                                if (selectedSpecialtyMode == StudioSpecialtyMode.PROMPT_IDEA) StudioSpecialtyMode.NONE
-                                else StudioSpecialtyMode.PROMPT_IDEA
-                            )
-                        },
-                        testTag = "strip_prompt_idea"
-                    )
-                    CompactStripPill(
-                        label = "Music Studio",
-                        selected = selectedSpecialtyMode == StudioSpecialtyMode.MUSIC_STUDIO,
-                        accentColor = Color(0xFFEC4899),
-                        onClick = {
-                            viewModel.selectSpecialtyMode(
-                                if (selectedSpecialtyMode == StudioSpecialtyMode.MUSIC_STUDIO) StudioSpecialtyMode.NONE
-                                else StudioSpecialtyMode.MUSIC_STUDIO
-                            )
-                        },
-                        testTag = "strip_music_studio"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 2.dp)
-                            .width(1.dp)
-                            .height(16.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-                    )
-                    CompactStripPill(
-                        label = if (teamsModeEnabled) "Teams · ${selectedTeamTopology.shortLabel}" else "Teams",
-                        selected = teamsModeEnabled || teamPanelOpen,
-                        accentColor = Color(0xFF8B5CF6),
-                        onClick = { viewModel.setTeamPanelOpen(true) },
-                        testTag = "strip_teams_button"
-                    )
-                    CompactStripPill(
-                        label = "Browser",
-                        selected = browserState.isOpen,
-                        accentColor = Color(0xFF10B981),
-                        onClick = { viewModel.openBrowser(browserState.currentUrl) },
-                        testTag = "strip_browser_button"
-                    )
-                    CompactStripPill(
-                        label = "Workspace",
-                        selected = showWorkspaceBridgeDialog,
-                        accentColor = MaterialTheme.colorScheme.tertiary,
-                        onClick = { showWorkspaceBridgeDialog = true },
-                        testTag = "strip_workspace_button"
-                    )
-                    CompactStripPill(
-                        label = "Guide",
-                        selected = interactiveGuideState?.isActive == true,
-                        accentColor = Color(0xFF38BDF8),
-                        onClick = { viewModel.startInteractiveGuide("") },
-                        testTag = "strip_guide_button"
-                    )
-                }
+                ComposerControlStrip(
+                    selectedTierMode = selectedTierMode,
+                    onSelectTierMode = { viewModel.selectChatTierMode(it) },
+                    selectedSpecialtyMode = selectedSpecialtyMode,
+                    onSelectSpecialtyMode = { viewModel.selectSpecialtyMode(it) },
+                    teamsModeEnabled = teamsModeEnabled,
+                    teamPanelOpen = teamPanelOpen,
+                    selectedTeamTopology = selectedTeamTopology,
+                    onOpenTeams = { viewModel.setTeamPanelOpen(true) },
+                    browserOpen = browserState.isOpen,
+                    onOpenBrowser = { viewModel.openBrowser(browserState.currentUrl) },
+                    workspaceBridgeOpen = showWorkspaceBridgeDialog,
+                    onOpenWorkspaceBridge = { showWorkspaceBridgeDialog = true },
+                    guideActive = interactiveGuideState?.isActive == true,
+                    onOpenGuide = { viewModel.startInteractiveGuide("") }
+                )
 
                 UnifiedChatboxBar(
                     inputText = inputText,
@@ -2393,7 +2420,7 @@ fun MainStudioScreen(
         )
     }
 
-    if (showCoinInfoDialog) {
+    if (showCoinInfoDialog && isAdminUser) {
         AlertDialog(
             onDismissRequest = { showCoinInfoDialog = false },
             title = {
@@ -2733,10 +2760,16 @@ fun MainStudioScreen(
             lastReplyText = liveVoiceLastReply,
             voiceLanguageCode = voiceLanguageCode,
             voiceError = liveVoiceError ?: voiceError,
+            cameraState = liveCallCameraState,
             onSelectLanguage = { viewModel.setVoiceLanguage(it) },
             onSelectExecutionTier = { viewModel.selectChatTierMode(it) },
             onToggleMute = { viewModel.toggleLiveVoiceMute() },
             onToggleSpeaker = { viewModel.toggleLiveVoiceSpeaker() },
+            onToggleCamera = { enabled -> viewModel.toggleLiveCallCamera(enabled) },
+            onFlipCamera = { viewModel.flipLiveCallCamera() },
+            onToggleDualPip = { viewModel.toggleLiveCallDualPip() },
+            onInspectCameraFrame = { bmp -> viewModel.inspectLiveCameraFrame(bmp) },
+            onCameraError = { err -> viewModel.handleLiveCallCameraError(err) },
             onStartListening = { viewModel.startVoiceTurn() },
             onStopListening = { viewModel.voiceController.stopListening() },
             onInterruptAndSteer = { viewModel.interruptVoiceOrTaskAndListen() },
@@ -3042,7 +3075,15 @@ private fun EditorialMessageItem(
     onResetInteractiveArtifact: (InteractiveArtifactPayload) -> Unit,
     onCopyShareLink: (ChatMessage) -> Unit = {},
     onSaveAsRoutine: (ChatMessage) -> Unit = {},
-    onOpenTeamPanel: () -> Unit = {}
+    onOpenTeamPanel: () -> Unit = {},
+    isPinned: Boolean = false,
+    feedbackVote: String? = null,
+    translatedText: String? = null,
+    isTranslating: Boolean = false,
+    onTogglePin: () -> Unit = {},
+    onSubmitFeedback: (String, String) -> Unit = { _, _ -> },
+    onToggleTranslate: () -> Unit = {},
+    onQuoteReply: () -> Unit = {}
 ) {
     if (message.role == "USER") {
         val parsedUserArtifact = remember(message.artifactJson) {
@@ -3244,9 +3285,10 @@ private fun EditorialMessageItem(
                 )
             }
 
-            if (!isErrorCard && message.text.isNotBlank()) {
+            val renderedReplyText = translatedText?.takeIf { it.isNotBlank() } ?: message.text
+            if (!isErrorCard && renderedReplyText.isNotBlank()) {
                 ClaudeEditorialContent(
-                    rawText = message.text,
+                    rawText = renderedReplyText,
                     isStreaming = false,
                     isProChat = isProChat,
                     codeExecutionResults = codeExecutionResults,
@@ -3255,6 +3297,7 @@ private fun EditorialMessageItem(
                     onCitationClick = onCitationClick,
                     onOpenArtifact = onOpenArtifact
                 )
+                ResponseDataVisualsCard(rawText = renderedReplyText)
             }
 
             // Clean Editorial Image Result (no bulky video-style header/divider wrapper)
@@ -3660,542 +3703,24 @@ private fun EditorialMessageItem(
             }
 
             if (!isErrorCard) {
-                // AI Message Quick Action Row: Copy, Regenerate, Read Aloud, Export + subtle Firechat emblem
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = { onCopyMessage(message.text) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                contentDescription = null,
-                                tint = if (isCopied) EmeraldSuccess else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isCopied) "Copied ✓" else "Copy",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isCopied) EmeraldSuccess else MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        TextButton(
-                            onClick = onRegenerateMessage,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Regenerate", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = onReadAloudMessage,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Read Aloud", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { onExportMessage(message) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Export", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { onCopyShareLink(message) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Link,
-                                contentDescription = null,
-                                tint = Color(0xFF3B82F6),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Link",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF3B82F6)
-                            )
-                        }
-                        TextButton(
-                            onClick = { onSaveAsRoutine(message) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("save_as_routine_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save as Routine", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    StarburstFlameEmblem(
-                        size = 13.dp,
-                        animateSpin = false,
-                        modifier = Modifier.padding(end = 2.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InlineAudioPlayerCard(
-    audioPath: String,
-    label: String,
-    onShare: () -> Unit,
-    onDownload: () -> Unit
-) {
-    var isPlaying by remember(audioPath) { mutableStateOf(false) }
-    var currentPosMs by remember(audioPath) { mutableIntStateOf(0) }
-    var durationMs by remember(audioPath) { mutableIntStateOf(0) }
-    val mediaPlayer = remember(audioPath) {
-        runCatching {
-            MediaPlayer().apply {
-                setDataSource(audioPath)
-                prepare()
-                setOnCompletionListener {
-                    isPlaying = false
-                    currentPosMs = 0
-                }
-            }
-        }.getOrNull()
-    }
-
-    LaunchedEffect(mediaPlayer) {
-        durationMs = runCatching { mediaPlayer?.duration ?: 0 }.getOrDefault(0).coerceAtLeast(0)
-    }
-
-    LaunchedEffect(isPlaying, mediaPlayer) {
-        while (isPlaying && mediaPlayer != null) {
-            currentPosMs = runCatching { mediaPlayer.currentPosition }.getOrDefault(currentPosMs)
-            durationMs = runCatching { mediaPlayer.duration }.getOrDefault(durationMs).coerceAtLeast(1)
-            delay(200)
-        }
-    }
-
-    DisposableEffect(mediaPlayer) {
-        onDispose {
-            runCatching {
-                if (mediaPlayer?.isPlaying == true) mediaPlayer.stop()
-                mediaPlayer?.release()
-            }
-        }
-    }
-
-    fun formatMs(ms: Int): String {
-        val totalSec = (ms / 1000).coerceAtLeast(0)
-        val mins = totalSec / 60
-        val secs = totalSec % 60
-        return String.format(Locale.US, "%d:%02d", mins, secs)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("inline_audio_player_card")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = label.ifBlank { "Firechat ai" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (durationMs > 0) "Voice Audio · ${formatMs(durationMs)}" else "Voice Audio",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        mediaPlayer?.let { mp ->
-                            if (mp.isPlaying) {
-                                mp.pause()
-                                isPlaying = false
-                            } else {
-                                mp.start()
-                                isPlaying = true
-                            }
-                        }
-                    },
-                    enabled = mediaPlayer != null,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause audio" else "Play audio",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (isPlaying) "Pause" else "Play")
-                }
-            }
-
-            if (durationMs > 0) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Slider(
-                        value = currentPosMs.toFloat().coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
-                        onValueChange = { target ->
-                            val targetMs = target.toInt()
-                            currentPosMs = targetMs
-                            runCatching { mediaPlayer?.seekTo(targetMs) }
-                        },
-                        valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("audio_player_seek_slider")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = formatMs(currentPosMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = formatMs(durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDownload,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                    modifier = Modifier.testTag("audio_player_download_button")
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Audio")
-                }
-                OutlinedButton(
-                    onClick = onShare,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                    modifier = Modifier.testTag("audio_player_share_button")
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Share Audio")
-                }
-            }
-        }
-    }
-}
-
-@androidx.annotation.OptIn(UnstableApi::class)
-@Composable
-private fun UserInlineVideoPlayerCard(
-    videoPath: String,
-    label: String
-) {
-    val context = LocalContext.current
-    val videoFile = remember(videoPath) { File(videoPath) }
-    val exoPlayer = remember(videoPath) {
-        if (videoFile.exists()) {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
-                repeatMode = Player.REPEAT_MODE_ONE
-                prepare()
-                playWhenReady = false
-            }
-        } else null
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer?.release()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("user_inline_video_card"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        if (exoPlayer != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(185.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = true
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    update = { pv ->
-                        if (pv.player !== exoPlayer) {
-                            pv.player = exoPlayer
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SharedMessageLinkViewerDialog(
-    sharedLink: SharedMessageLink,
-    onCopyLink: () -> Unit,
-    onContinueInChat: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Scaffold(
-            topBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color(0xFF1D4ED8),
-                                        Color(0xFF2563EB),
-                                        Color(0xFF60A5FA)
-                                    )
-                                )
-                            )
-                    )
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Color(0xFF1E3A8A).copy(alpha = 0.25f)
-                        ),
-                        title = {
-                            Column {
-                                Text(
-                                    text = "Shared Message",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = sharedLink.shareUrl,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF93C5FD),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        },
-                        actions = {
-                            TextButton(onClick = onCopyLink) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy Link",
-                                    tint = Color(0xFF60A5FA),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Copy Link", color = Color(0xFF93C5FD))
-                            }
-                            IconButton(onClick = onDismiss) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close shared message")
-                            }
-                        }
-                    )
-                }
-            },
-            bottomBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.75.dp, Color(0xFF2563EB).copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onCopyLink,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Copy URL")
-                        }
-                        Button(
-                            onClick = onContinueInChat,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2563EB),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Continue in Chat")
-                        }
-                    }
-                }
-            }
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                if (sharedLink.promptText.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(0.8.dp, Color(0xFF3B82F6).copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "${sharedLink.authorName.ifBlank { "User" }} asked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF93C5FD),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = sharedLink.promptText,
-                                style = MaterialTheme.typography.bodyMedium.withMyanmarSupport(sharedLink.promptText),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-                ClaudeEditorialContent(
-                    rawText = sharedLink.messageText,
-                    isStreaming = false,
-                    isProChat = true,
-                    onOpenArtifact = {}
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactStripPill(
-    label: String,
-    selected: Boolean,
-    accentColor: Color,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    val bgColor = if (selected) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow
-    val borderColor = if (selected) accentColor.copy(alpha = 0.62f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-    val textColor = if (selected) {
-        val isDark = MaterialTheme.colorScheme.background.red < 0.5f &&
-            MaterialTheme.colorScheme.background.green < 0.5f &&
-            MaterialTheme.colorScheme.background.blue < 0.5f
-        if (isDark) accentColor.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = bgColor,
-            border = BorderStroke(if (selected) 1.dp else 0.7.dp, borderColor),
-            modifier = Modifier.height(30.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 10.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = textColor,
-                    maxLines = 1,
-                    softWrap = false
+                val activeDisplayText = translatedText?.takeIf { it.isNotBlank() } ?: message.text
+                ResponseConfidenceAndFeedbackToolbar(
+                    message = message,
+                    isCopied = isCopied,
+                    isPinned = isPinned,
+                    feedbackVote = feedbackVote,
+                    isTranslated = !translatedText.isNullOrBlank(),
+                    isTranslating = isTranslating,
+                    onCopyMessage = { onCopyMessage(activeDisplayText) },
+                    onRegenerateMessage = onRegenerateMessage,
+                    onReadAloudMessage = onReadAloudMessage,
+                    onExportMessage = { onExportMessage(message) },
+                    onCopyShareLink = { onCopyShareLink(message) },
+                    onSaveAsRoutine = { onSaveAsRoutine(message) },
+                    onTogglePin = onTogglePin,
+                    onSubmitFeedback = onSubmitFeedback,
+                    onToggleTranslate = onToggleTranslate,
+                    onQuoteReply = onQuoteReply
                 )
             }
         }

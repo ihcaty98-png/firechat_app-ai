@@ -104,6 +104,10 @@ service cloud.firestore {
              (!('vipKeyCode' in data) || (data.vipKeyCode is string && data.vipKeyCode.size() <= 64)) &&
              (!('activatedByEmail' in data) || (data.activatedByEmail is string && data.activatedByEmail.size() <= 160)) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             (!('activatedAtMs' in data) || (data.activatedAtMs is int && data.activatedAtMs >= 0)) &&
+             (!('dailyCreditAllocation' in data) || (data.dailyCreditAllocation is int && data.dailyCreditAllocation >= 0 && data.dailyCreditAllocation <= 100000)) &&
+             (!('remainingCredits' in data) || (data.remainingCredits is int && data.remainingCredits >= 0 && data.remainingCredits <= 100000)) &&
+             (!('lastCreditResetDate' in data) || (data.lastCreditResetDate is string && data.lastCreditResetDate.size() <= 20)) &&
              data.updatedAtMs is int &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -132,8 +136,9 @@ service cloud.firestore {
              data.requestedTier in ['VIP_V1', 'VIP_V2', 'VIP_V3'] &&
              data.amountMmk is int && data.amountMmk >= 1000 &&
              data.paymentMethod in ['KBZPay', 'WavePay', 'Bank Transfer'] &&
-             data.transactionRef is string && data.transactionRef.size() >= 2 && data.transactionRef.size() <= 120 &&
+             data.transactionRef is string && data.transactionRef.size() <= 120 &&
              (!('receiptBase64' in data) || (data.receiptBase64 is string && data.receiptBase64.size() <= 200000)) &&
+             (data.transactionRef.size() >= 2 || ('receiptBase64' in data && data.receiptBase64 is string && data.receiptBase64.size() >= 20)) &&
              (!('userNote' in data) || (data.userNote is string && data.userNote.size() <= 500)) &&
              data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
              (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500)) &&
@@ -178,7 +183,15 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            isOwner(userId) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'vipTier', 'vipExpiresAtMs', 'vipActivationSource', 'vipKeyCode', 'activatedByEmail', 'note', 'updatedAtMs', 'updatedAt']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['remainingCredits', 'lastCreditResetDate', 'updatedAtMs', 'updatedAt']) &&
+                           incoming().vipTier == existing().vipTier &&
+                           incoming().vipExpiresAtMs == existing().vipExpiresAtMs &&
+                           incoming().vipExpiresAtMs > request.time.toMillis() &&
+                           (!('dailyCreditAllocation' in existing()) || incoming().remainingCredits <= existing().dailyCreditAllocation)
+                         ) ||
+                         (
+                           isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'vipTier', 'vipExpiresAtMs', 'vipActivationSource', 'vipKeyCode', 'activatedByEmail', 'note', 'activatedAtMs', 'dailyCreditAllocation', 'remainingCredits', 'lastCreditResetDate', 'updatedAtMs', 'updatedAt']) &&
                            incoming().vipActivationSource == 'KEY_REDEMPTION' &&
                            incoming().vipKeyCode is string &&
                            incoming().vipKeyCode.size() >= 6 &&

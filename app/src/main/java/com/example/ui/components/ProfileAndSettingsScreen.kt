@@ -1,6 +1,11 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,10 +47,12 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Power
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -70,7 +78,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,10 +89,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.BurmeseVoiceProfile
@@ -90,7 +105,9 @@ import com.example.data.model.ThemePreference
 import com.example.data.model.VipTier
 import com.example.data.model.VoiceStudioSettings
 import com.example.data.model.WorkspaceConfig
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.StudioMonoFamily
 import com.example.ui.theme.withMyanmarSupport
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -115,6 +132,8 @@ fun ProfileAndSettingsScreen(
     effectiveVipTier: VipTier = VipTier.FREE,
     vipRemainingDays: Int = 0,
     vipIsExpired: Boolean = false,
+    remainingCredits: Int = 0,
+    dailyCreditQuota: Int = 0,
     onSelectTheme: (ThemePreference) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onSelectAspectRatio: (AspectRatioOption) -> Unit = {},
@@ -138,7 +157,42 @@ fun ProfileAndSettingsScreen(
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showClearChatsConfirm by remember { mutableStateOf(false) }
+    var permissionRefreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val liveMicGranted = remember(permissionRefreshTick, micGranted) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val liveCameraGranted = remember(permissionRefreshTick, cameraGranted) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    }
+    val notificationsRequiredOnOs = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val liveNotificationsGranted = remember(permissionRefreshTick) {
+        if (!notificationsRequiredOnOs) true
+        else ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val requestMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { permissionRefreshTick++ }
+    val requestCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { permissionRefreshTick++ }
+    val requestNotificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { permissionRefreshTick++ }
 
     val initialChar = remember(displayName, greetingName, email) {
         val candidate = displayName.trim().ifBlank { greetingName.trim() }.ifBlank { email.trim() }
@@ -340,7 +394,10 @@ fun ProfileAndSettingsScreen(
                                 text = when {
                                     isAdminUser -> "Admin Pro Active · Manage in Admin Control"
                                     vipIsExpired -> "VIP Expired · Renew with MMK (45k / 75k / 250k) or VIP Key"
-                                    effectiveVipTier != VipTier.FREE -> "${effectiveVipTier.displayName} Active · $vipRemainingDays day(s) left · No Image Gen"
+                                    effectiveVipTier != VipTier.FREE -> buildString {
+                                        append("${effectiveVipTier.displayName} Active · $vipRemainingDays day(s) left")
+                                        if (dailyCreditQuota > 0) append(" · $remainingCredits/$dailyCreditQuota Credits")
+                                    }
                                     else -> "Free Tier · Upgrade with MMK (45k / 75k / 250k) or VIP Key"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -732,7 +789,7 @@ fun ProfileAndSettingsScreen(
                     }
                 }
 
-                // 4. Android Control & Permissions Status (100% No Fake)
+                // 4. Allow Devices (Settings -> Permissions, Lazy On-Demand)
                 ClaySurface(
                     cornerRadius = 18.dp,
                     accentColor = MaterialTheme.colorScheme.outline,
@@ -745,40 +802,81 @@ fun ProfileAndSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhoneAndroid,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = "Android Control & Permissions",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Text(
+                                    text = "Allow Devices (Permissions)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(
+                                onClick = { permissionRefreshTick++ },
+                                modifier = Modifier.testTag("settings_recheck_permissions_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Re-check")
+                            }
                         }
 
-                        StatusCheckRow(
-                            label = "Direct OS Intents (/control)",
-                            status = "Ready (Settings, Clock, Dialer, Browser)",
-                            active = true
+                        Text(
+                            text = "Permissions are never requested at startup. Tap Allow only for features you want to use, or re-check after updating OS Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        StatusCheckRow(
-                            label = "Microphone (Voice & Live Mode)",
-                            status = if (micGranted) "Granted" else "Ask just-in-time on mic tap",
-                            active = micGranted
+
+                        DevicePermissionActionRow(
+                            label = "Microphone (Voice & /livecall)",
+                            status = if (liveMicGranted) "Allowed" else "Not allowed yet",
+                            granted = liveMicGranted,
+                            testTag = "allow_device_mic_button",
+                            onAllow = { requestMicLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                         )
-                        StatusCheckRow(
-                            label = "Camera (Take Photo)",
-                            status = if (cameraGranted) "Granted" else "Ask just-in-time on photo capture",
-                            active = cameraGranted
+                        DevicePermissionActionRow(
+                            label = "Camera (Live Camera & Photos)",
+                            status = if (liveCameraGranted) "Allowed" else "Not allowed yet",
+                            granted = liveCameraGranted,
+                            testTag = "allow_device_camera_button",
+                            onAllow = { requestCameraLauncher.launch(Manifest.permission.CAMERA) }
+                        )
+                        DevicePermissionActionRow(
+                            label = "Notifications (Alerts)",
+                            status = when {
+                                !notificationsRequiredOnOs -> "Enabled on this Android version"
+                                liveNotificationsGranted -> "Allowed"
+                                else -> "Not allowed yet"
+                            },
+                            granted = liveNotificationsGranted,
+                            testTag = "allow_device_notifications_button",
+                            onAllow = {
+                                if (notificationsRequiredOnOs) {
+                                    requestNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    permissionRefreshTick++
+                                }
+                            }
                         )
                         StatusCheckRow(
                             label = "Gallery Photo & Video Picker",
                             status = "Zero-permission Android Photo Picker ready",
+                            active = true
+                        )
+                        StatusCheckRow(
+                            label = "Direct OS Intents (/control)",
+                            status = "Ready (Settings, Clock, Dialer, Browser)",
                             active = true
                         )
                         StatusCheckRow(
@@ -790,16 +888,6 @@ fun ProfileAndSettingsScreen(
                             },
                             active = workspaceConfig.adbPaired && (workspaceConfig.bridgeUrl.isNotBlank() || workspaceConfig.tailscaleUrl.isNotBlank())
                         )
-                        StatusCheckRow(
-                            label = "Google Play Protect Hygiene",
-                            status = "Zero Accessibility, SMS, Call Log, Overlay, Install-Packages, or Notification Listener permissions",
-                            active = true
-                        )
-                        Text(
-                            text = "Install note: Debug APKs use a local debug keystore and may show an Android Play Protect prompt when sideloaded. For broader testing, distribute a signed release APK/AAB via Google Play Internal Testing.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -810,7 +898,7 @@ fun ProfileAndSettingsScreen(
                                     onTestAndroidControlInChat()
                                     onBack()
                                 },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -821,7 +909,7 @@ fun ProfileAndSettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = onOpenWorkspaceBridge,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -832,14 +920,14 @@ fun ProfileAndSettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = onOpenSystemAppPermissions,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_open_os_permissions_button")
                             ) {
-                                Text("Perms", maxLines = 1, softWrap = false)
+                                Text("Device Settings", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1050,6 +1138,77 @@ fun ProfileAndSettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun DevicePermissionActionRow(
+    label: String,
+    status: String,
+    granted: Boolean,
+    testTag: String,
+    onAllow: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            0.75.dp,
+            if (granted) EmeraldSuccess.copy(alpha = 0.4f) else AmberWarning.copy(alpha = 0.4f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = if (granted) EmeraldSuccess else AmberWarning,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (granted) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (!granted) {
+                Button(
+                    onClick = onAllow,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(testTag)
+                ) {
+                    Text("Allow", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = EmeraldSuccess.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "Allowed",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldSuccess,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

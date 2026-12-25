@@ -777,6 +777,8 @@ data class SharedAdminConfig(
     val geminiAgentWorkspaceMarkdown: String = "",
     val geminiAgentRepoUrl: String = "",
     val googleWorkspaceOAuthClientId: String = "",
+    val googleWorkspaceRedirectUri: String = "",
+    val autoModelRoutingEnabled: Boolean = true,
     val loginBackgroundVideoUrl: String = "",
     val telegramBotToken: String = "",
     val telegramBotEnabled: Boolean = false,
@@ -823,6 +825,8 @@ data class SharedAdminConfig(
         const val GEMINI_AGENT_AGENTS_MD_META = "__gemini_agent_agents_md"
         const val GEMINI_AGENT_REPO_META = "__gemini_agent_repo"
         const val GOOGLE_WORKSPACE_OAUTH_CLIENT_ID_META = "__google_workspace_oauth_client_id"
+        const val GOOGLE_WORKSPACE_REDIRECT_URI_META = "__google_workspace_redirect_uri"
+        const val AUTO_MODEL_ROUTING_FLAG = "__auto_model_routing"
         const val LOGIN_BG_VIDEO_URL_META = "__login_bg_video_url"
         const val TELEGRAM_BOT_TOKEN_META = "__telegram_bot_token"
         const val TELEGRAM_BOT_USERNAME_META = "__telegram_bot_username"

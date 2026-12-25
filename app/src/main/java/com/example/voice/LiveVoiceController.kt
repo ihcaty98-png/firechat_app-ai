@@ -22,6 +22,7 @@ class LiveVoiceController(private val context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private var pendingSpeakRequest: Pair<String, () -> Unit>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager: AudioManager? =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -65,6 +66,15 @@ class LiveVoiceController(private val context: Context) {
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts?.language = Locale.US
                 }
+                val queued = pendingSpeakRequest
+                pendingSpeakRequest = null
+                if (queued != null) {
+                    mainHandler.post { speakReply(queued.first, queued.second) }
+                }
+            } else {
+                val queued = pendingSpeakRequest
+                pendingSpeakRequest = null
+                queued?.second?.let { onDone -> mainHandler.post(onDone) }
             }
         }
     }
@@ -72,6 +82,7 @@ class LiveVoiceController(private val context: Context) {
     fun startListening(
         languageCode: String = "my-MM",
         onNoMatchOrTimeout: (() -> Unit)? = null,
+        onRecoverableError: ((Int) -> Unit)? = null,
         onFinalResult: (String) -> Unit
     ) {
         mainHandler.post {
@@ -115,12 +126,23 @@ class LiveVoiceController(private val context: Context) {
                             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                                 _voiceError.value = "Microphone permission is required for Live Voice."
                             }
+                            SpeechRecognizer.ERROR_AUDIO,
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
                             SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                                _voiceError.value = "Speech recognition network error. Tap Retry to continue."
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                            SpeechRecognizer.ERROR_SERVER -> {
+                                if (onRecoverableError != null) {
+                                    onRecoverableError(error)
+                                } else {
+                                    _voiceError.value = "Voice input interrupted ($error). Tap Retry or Mic to continue."
+                                }
                             }
                             else -> {
-                                _voiceError.value = "Voice input interrupted ($error). Tap Retry or Mic to continue."
+                                if (onRecoverableError != null) {
+                                    onRecoverableError(error)
+                                } else {
+                                    _voiceError.value = "Voice input interrupted ($error). Tap Retry or Mic to continue."
+                                }
                             }
                         }
                     }
@@ -174,9 +196,10 @@ class LiveVoiceController(private val context: Context) {
         ensureTtsInitialized()
         val engine = tts
         if (engine == null || !isTtsReady) {
-            onDone()
+            pendingSpeakRequest = text to onDone
             return
         }
+        pendingSpeakRequest = null
         val utteranceId = UUID.randomUUID().toString()
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {
@@ -207,9 +230,14 @@ class LiveVoiceController(private val context: Context) {
         engine.speak(text.take(1600), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
-    fun stopSpeaking() {
+    fun stopSpeakingOnly() {
+        pendingSpeakRequest = null
         runCatching { tts?.stop() }
         _isSpeaking.value = false
+    }
+
+    fun stopSpeaking() {
+        stopSpeakingOnly()
     }
 
     fun release() {

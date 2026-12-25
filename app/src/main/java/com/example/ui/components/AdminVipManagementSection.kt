@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Payments
@@ -398,7 +400,7 @@ fun AdminVipAndPaymentsSection(
                     ) {
                         Icon(Icons.Rounded.Payments, contentDescription = null, tint = VipAdminGold, modifier = Modifier.size(19.dp))
                         Text(
-                            text = "Payment Requests ($pendingCount Pending)",
+                            text = "VIP Orders ($pendingCount Pending)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -549,23 +551,24 @@ fun AdminVipAndPaymentsSection(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("admin_approve_payment_${req.id}")
                                         ) {
-                                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Check, contentDescription = "Approve VIP Order", modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Approve", fontWeight = FontWeight.Bold)
+                                            Text("✓ Approve", fontWeight = FontWeight.Bold)
                                         }
                                         OutlinedButton(
                                             onClick = {
                                                 onReviewPaymentRequest(req.id, false, adminNoteDraft, null)
                                             },
                                             enabled = !vipActionInFlight,
+                                            border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.6f)),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
                                                 .testTag("admin_reject_payment_${req.id}")
                                         ) {
-                                            Icon(Icons.Rounded.Block, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Close, contentDescription = "Reject VIP Order", tint = CrimsonError, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Reject", color = CrimsonError)
+                                            Text("✕ Reject", color = CrimsonError, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 } else if (req.reviewedByEmail.isNotBlank()) {
@@ -833,6 +836,9 @@ fun AdminVipAndPaymentsSection(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                QuotaNumberBox("Credits/d", cfg.dailyCreditAllocation) { v ->
+                                    onUpdateVipPlan(tier, cfg.copy(dailyCreditAllocation = v))
+                                }
                                 QuotaNumberBox("Chat/d", cfg.dailyChatLimit) { v ->
                                     onUpdateVipPlan(tier, cfg.copy(dailyChatLimit = v))
                                 }
@@ -852,8 +858,9 @@ fun AdminVipAndPaymentsSection(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+                val effectivePayment = myanmarPaymentConfig.effectiveWithDefaults()
                 Text(
-                    text = "Myanmar Payment Receiver Info",
+                    text = "Myanmar Payment Receiver Info (KBZPay Default)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -862,15 +869,15 @@ fun AdminVipAndPaymentsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
-                        value = myanmarPaymentConfig.kbzPayName,
-                        onValueChange = { onUpdateMyanmarPayment(myanmarPaymentConfig.copy(kbzPayName = it)) },
+                        value = myanmarPaymentConfig.kbzPayName.ifBlank { MyanmarPaymentConfig.DEFAULT_KBZ_ACCOUNT_NAME },
+                        onValueChange = { onUpdateMyanmarPayment(effectivePayment.copy(kbzPayName = it)) },
                         label = { Text("KBZPay Name") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = myanmarPaymentConfig.kbzPayNumber,
-                        onValueChange = { onUpdateMyanmarPayment(myanmarPaymentConfig.copy(kbzPayNumber = it)) },
+                        value = myanmarPaymentConfig.kbzPayNumber.ifBlank { MyanmarPaymentConfig.DEFAULT_KBZ_PHONE },
+                        onValueChange = { onUpdateMyanmarPayment(effectivePayment.copy(kbzPayNumber = it)) },
                         label = { Text("KBZPay Phone") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)

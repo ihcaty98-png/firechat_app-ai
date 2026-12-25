@@ -94,6 +94,7 @@ class GoogleWorkspacePluginsRepository(private val context: Context) {
         stateToken: String,
         redirectUri: String = LOOPBACK_REDIRECT_URI
     ): String {
+        val canonicalRedirect = canonicalizeRedirectUri(redirectUri)
         val currentMap = pluginsStateFlow.first()
         val existingScopes = currentMap.values.filter { it.connected }.flatMap { it.grantedScopes }
         val targetScopes = targetPlugins.flatMap { it.allRequestedScopes() }
@@ -103,7 +104,7 @@ class GoogleWorkspacePluginsRepository(private val context: Context) {
         return Uri.parse("https://accounts.google.com/o/oauth2/v2/auth")
             .buildUpon()
             .appendQueryParameter("client_id", clientId.trim())
-            .appendQueryParameter("redirect_uri", redirectUri)
+            .appendQueryParameter("redirect_uri", canonicalRedirect)
             .appendQueryParameter("response_type", "token")
             .appendQueryParameter("scope", mergedScopes)
             .appendQueryParameter("include_granted_scopes", "true")
@@ -114,16 +115,18 @@ class GoogleWorkspacePluginsRepository(private val context: Context) {
     }
 
     /**
-     * Runs a temporary 127.0.0.1 HTTP listener on port 48912 so Chrome / Android browser redirects
+     * Runs a temporary 127.0.0.1 HTTP listener so Chrome / Android browser redirects
      * from https://accounts.google.com/o/oauth2/v2/auth capture #access_token + expires_in + scope cleanly
      * without popup blocking or disallowed_useragent WebView failures.
      */
     suspend fun awaitLoopbackOAuthCallback(
-        timeoutMs: Long = 180_000L
+        timeoutMs: Long = 180_000L,
+        redirectUri: String = LOOPBACK_REDIRECT_URI
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         var serverSocket: ServerSocket? = null
+        val targetPort = resolveLoopbackPort(redirectUri)
         try {
-            serverSocket = ServerSocket(LOOPBACK_PORT, 8, InetAddress.getByName("127.0.0.1")).apply {
+            serverSocket = ServerSocket(targetPort, 8, InetAddress.getByName("127.0.0.1")).apply {
                 reuseAddress = true
                 soTimeout = 10_000
             }
@@ -1118,5 +1121,29 @@ class GoogleWorkspacePluginsRepository(private val context: Context) {
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         const val LOOPBACK_PORT = 48912
         const val LOOPBACK_REDIRECT_URI = "http://127.0.0.1:48912/oauth2callback"
+
+        fun canonicalizeRedirectUri(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return LOOPBACK_REDIRECT_URI
+            val clean = trimmed
+                .substringBefore('#')
+                .substringBefore('?')
+                .trim()
+            if (clean.isEmpty()) return LOOPBACK_REDIRECT_URI
+            val lower = clean.lowercase()
+            return if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("firechatai://")) {
+                clean
+            } else {
+                LOOPBACK_REDIRECT_URI
+            }
+        }
+
+        fun resolveLoopbackPort(redirectUri: String?): Int {
+            val canonical = canonicalizeRedirectUri(redirectUri)
+            val afterScheme = canonical.substringAfter("://", "")
+            val authority = afterScheme.substringBefore("/")
+            val portStr = authority.substringAfterLast(":", "")
+            return portStr.toIntOrNull()?.takeIf { it in 1024..65535 } ?: LOOPBACK_PORT
+        }
     }
 }

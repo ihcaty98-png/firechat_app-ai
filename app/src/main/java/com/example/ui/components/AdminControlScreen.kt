@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -121,6 +126,7 @@ import com.example.data.model.McpServerConfig
 import com.example.data.model.MyanmarPaymentConfig
 import com.example.data.model.SharedAdminConfig
 import com.example.data.model.VipEntitlement
+import com.example.data.repository.GoogleWorkspacePluginsRepository
 import com.example.data.model.VipKeyRecord
 import com.example.data.model.VipMembershipPolicy
 import com.example.data.model.VipPaymentRequest
@@ -250,6 +256,14 @@ fun AdminControlScreen(
     }
     var googleWorkspaceOAuthClientId by remember(existingConfig.googleWorkspaceOAuthClientId, defaultProjectOAuthClientId) {
         mutableStateOf(existingConfig.googleWorkspaceOAuthClientId.ifBlank { defaultProjectOAuthClientId })
+    }
+    var googleWorkspaceRedirectUri by remember(existingConfig.googleWorkspaceRedirectUri) {
+        mutableStateOf(
+            GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(existingConfig.googleWorkspaceRedirectUri)
+        )
+    }
+    var autoModelRoutingEnabled by remember(existingConfig.autoModelRoutingEnabled) {
+        mutableStateOf(existingConfig.autoModelRoutingEnabled)
     }
 
     var sharedRuncrateEnabled by remember(existingConfig.sharedRuncrateEnabled) {
@@ -545,6 +559,8 @@ fun AdminControlScreen(
         geminiAgentWorkspaceMarkdown = geminiAgentWorkspaceMarkdown.trim().take(4000),
         geminiAgentRepoUrl = geminiAgentRepoUrl.trim().take(400),
         googleWorkspaceOAuthClientId = googleWorkspaceOAuthClientId.trim().take(240),
+        googleWorkspaceRedirectUri = GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(googleWorkspaceRedirectUri),
+        autoModelRoutingEnabled = autoModelRoutingEnabled,
         loginBackgroundVideoUrl = loginBackgroundVideoUrl.trim().take(1024),
         telegramBotToken = telegramBotToken.trim().take(256),
         telegramBotEnabled = telegramBotEnabled,
@@ -1080,26 +1096,96 @@ fun AdminControlScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "Used by Settings → Plugins for full-page Google OAuth 2.0 redirect & incremental scope authorization across all 12 Google Workspace apps. Whitelist redirect URI http://127.0.0.1:48912/oauth2callback in Google Cloud Console.",
+                                        text = "Used by Settings → Plugins for full-page Google OAuth 2.0 redirect & incremental scope authorization across all 12 Google Workspace apps. Whitelist the Authorized Redirect URI below in Google Cloud Console.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     OutlinedTextField(
                                         value = googleWorkspaceOAuthClientId,
                                         onValueChange = { googleWorkspaceOAuthClientId = it.trim().take(240) },
-                                        label = { Text("OAuth 2.0 Client ID (...apps.googleusercontent.com)") },
-                                        placeholder = { Text("1234567890-xxxx.apps.googleusercontent.com") },
+                                        label = { Text("Google OAuth 2.0 Web Client ID") },
+                                        placeholder = { Text("Paste Google Cloud Web Client ID") },
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("admin_google_oauth_client_id_input")
                                     )
-                                    if (defaultProjectOAuthClientId.isNotBlank() && googleWorkspaceOAuthClientId != defaultProjectOAuthClientId) {
-                                        OutlinedButton(
-                                            onClick = { googleWorkspaceOAuthClientId = defaultProjectOAuthClientId },
-                                            shape = RoundedCornerShape(10.dp)
+                                    OutlinedTextField(
+                                        value = googleWorkspaceRedirectUri,
+                                        onValueChange = { googleWorkspaceRedirectUri = it.trim().take(240) },
+                                        label = { Text("Authorized Redirect URI") },
+                                        placeholder = { Text(GoogleWorkspacePluginsRepository.LOOPBACK_REDIRECT_URI) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_google_oauth_redirect_uri_input")
+                                    )
+                                    val resolvedCanonicalRedirect = GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(googleWorkspaceRedirectUri)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text("Use Project Web Client ID")
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Copy Redirect URI for Google Cloud Console",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = resolvedCanonicalRedirect,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = StudioMonoFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val cm = composeContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("OAuth Redirect URI", resolvedCanonicalRedirect))
+                                                    Toast.makeText(composeContext, "Copied Redirect URI", Toast.LENGTH_SHORT).show()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_copy_redirect_uri_button")
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Redirect URI", modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (defaultProjectOAuthClientId.isNotBlank() && googleWorkspaceOAuthClientId != defaultProjectOAuthClientId) {
+                                            OutlinedButton(
+                                                onClick = { googleWorkspaceOAuthClientId = defaultProjectOAuthClientId },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Use Project Web Client ID")
+                                            }
+                                        }
+                                        if (googleWorkspaceRedirectUri != GoogleWorkspacePluginsRepository.LOOPBACK_REDIRECT_URI) {
+                                            OutlinedButton(
+                                                onClick = { googleWorkspaceRedirectUri = GoogleWorkspacePluginsRepository.LOOPBACK_REDIRECT_URI },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Reset Default URI")
+                                            }
                                         }
                                     }
                                 }
@@ -1468,6 +1554,13 @@ fun AdminControlScreen(
                             text = "Shared Capability Governance",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
+                        )
+                        GovernanceToggleRow(
+                            title = "Auto Model Routing (Admin Engine)",
+                            subtitle = "Automatically select and fail over active pool models across Chat, Pro & Tools (hidden from standard users)",
+                            checked = autoModelRoutingEnabled,
+                            onCheckedChange = { autoModelRoutingEnabled = it },
+                            testTag = "gov_toggle_auto_model_routing"
                         )
                         GovernanceToggleRow(
                             title = "Pro Mode (Firechat Ai 1pro)",

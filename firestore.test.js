@@ -975,3 +975,102 @@ test("Hardening: redeemed vip_keys hide redeemer PII from other users, spoofed r
   await assertFails(msgRef.update({ text: "Tampered", createdAt: new Date(Date.now() - 500) }));
 });
 
+test("VIP daily credit sync and receipt-only payment request validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const adminDb = testEnv
+    .authenticatedContext("admin_1", { email: "ommarwin20241998@gmail.com", email_verified: true })
+    .firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Admin grants VIP_V1 with 500 daily credits
+  await assertSucceeds(
+    adminDb.collection("vip_entitlements").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      vipTier: "VIP_V1",
+      activatedAtMs: Date.now() - 1000,
+      vipExpiresAtMs: Date.now() + 30 * 86400000,
+      dailyCreditAllocation: 500,
+      remainingCredits: 500,
+      lastCreditResetDate: "2026-12-24",
+      vipActivationSource: "ADMIN_DIRECT",
+      vipKeyCode: "",
+      activatedByEmail: "ommarwin20241998@gmail.com",
+      note: "Activated VIP v1",
+      updatedAtMs: Date.now() - 1000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Owner can sync / consume remainingCredits & lastCreditResetDate within [0..dailyCreditAllocation]
+  await assertSucceeds(
+    aliceDb.collection("vip_entitlements").doc(ALICE_UID).update({
+      remainingCredits: 499,
+      lastCreditResetDate: "2026-12-25",
+    })
+  );
+
+  // Owner CANNOT inflate remainingCredits above dailyCreditAllocation or escalate tier
+  await assertFails(
+    aliceDb.collection("vip_entitlements").doc(ALICE_UID).update({
+      remainingCredits: 900,
+      lastCreditResetDate: "2026-12-25",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("vip_entitlements").doc(ALICE_UID).update({
+      vipTier: "VIP_V3",
+      remainingCredits: 1900,
+      lastCreditResetDate: "2026-12-25",
+    })
+  );
+
+  // Receipt-only payment request (empty transactionRef, non-empty receiptBase64 >= 20 chars) succeeds
+  await assertSucceeds(
+    aliceDb.collection("vip_payment_requests").doc("pay_receipt_only").set({
+      userId: ALICE_UID,
+      userEmail: "alice@example.com",
+      userName: "Alice",
+      requestedTier: "VIP_V1",
+      amountMmk: 45000,
+      paymentMethod: "KBZPay",
+      transactionRef: "",
+      receiptBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk",
+      userNote: "",
+      status: "PENDING",
+      adminNote: "",
+      reviewedByEmail: "",
+      reviewedAtMs: 0,
+      grantedDurationDays: 30,
+      createdAtMs: Date.now() - 1000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Empty both transactionRef and receiptBase64 must fail
+  await assertFails(
+    aliceDb.collection("vip_payment_requests").doc("pay_empty_both").set({
+      userId: ALICE_UID,
+      userEmail: "alice@example.com",
+      userName: "Alice",
+      requestedTier: "VIP_V1",
+      amountMmk: 45000,
+      paymentMethod: "KBZPay",
+      transactionRef: "",
+      receiptBase64: "",
+      userNote: "",
+      status: "PENDING",
+      adminNote: "",
+      reviewedByEmail: "",
+      reviewedAtMs: 0,
+      grantedDurationDays: 30,
+      createdAtMs: Date.now() - 1000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+

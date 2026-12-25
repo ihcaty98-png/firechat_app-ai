@@ -19,8 +19,17 @@ import com.example.data.model.VipKeyRecord
 import com.example.data.model.VipKeyStatus
 import com.example.data.model.VipMembershipPolicy
 import com.example.data.model.VipTier
+import com.example.core.NetworkSecurityHelper
+import com.example.core.mergeStreamingChunk
+import com.example.core.parseStructuredVisual
+import com.example.data.model.MyanmarPaymentConfig
 import com.example.data.repository.GeminiStudioRepository
+import com.example.data.repository.GoogleWorkspacePluginsRepository
 import com.example.data.repository.MissingOrInvalidApiKeyException
+import com.example.data.repository.UsageRateGuard
+import javax.net.ssl.SSLHandshakeException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -309,5 +318,176 @@ class FirechatPureJvmUnitTest {
 
         assertEquals(3, AgentTeamTopology.entries.size)
         assertEquals("https://example.com", normalizeBrowserUrl("example.com"))
+    }
+
+    @Test
+    fun `UsageRateGuard enforces tier burst caps, cooldowns, admin bypass, and optimistic daily floor`() {
+        UsageRateGuard.resetAll()
+        val baseTime = 1_700_000_000_000L
+
+        // Free tier: min interval 1500ms, max 4/min, max 12/5min
+        assertTrue(UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime).allowed)
+        val tooFast = UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 500L)
+        assertFalse(tooFast.allowed)
+        assertTrue(tooFast.retryAfterSeconds >= 1)
+
+        assertTrue(UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 2_000L).allowed)
+        assertTrue(UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 4_000L).allowed)
+        assertTrue(UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 6_000L).allowed)
+
+        // 5th request inside 1 minute is blocked
+        val perMinuteBlocked = UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 8_000L)
+        assertFalse(perMinuteBlocked.allowed)
+        assertTrue(perMinuteBlocked.reason?.contains("rate limit reached") == true)
+
+        // After 1 minute passes, requests resume up to 5-min window cap
+        assertTrue(UsageRateGuard.checkAndReserve("u_free", VipTier.FREE, false, UsageCategory.CHAT, baseTime + 65_000L).allowed)
+
+        // Admin always bypasses rate limits regardless of burst frequency
+        for (i in 0 until 30) {
+            assertTrue(UsageRateGuard.checkAndReserve("u_admin", VipTier.FREE, true, UsageCategory.CHAT, baseTime + i * 50L).allowed)
+        }
+
+        // VIP_V2 allows at least 15 requests/min
+        for (i in 0 until 15) {
+            assertTrue(UsageRateGuard.checkAndReserve("u_vip2", VipTier.VIP_V2, false, UsageCategory.CHAT, baseTime + i * 700L).allowed)
+        }
+        assertFalse(UsageRateGuard.checkAndReserve("u_vip2", VipTier.VIP_V2, false, UsageCategory.CHAT, baseTime + 15 * 700L).allowed)
+
+        // Optimistic daily usage prevents rapid double-submit race before Firestore roundtrip
+        val today = VipMembershipPolicy.todayDateKey(baseTime)
+        val baseline = DailyUsageRecord(dateKey = today, chatCount = 24)
+        UsageRateGuard.recordOptimisticUsage("u_quota", UsageCategory.CHAT, baseline, baseTime)
+        val merged = UsageRateGuard.effectiveDailyUsage("u_quota", baseline, baseTime)
+        assertEquals(25, merged.chatCount)
+
+        UsageRateGuard.clearForUser("u_quota")
+        assertEquals(24, UsageRateGuard.effectiveDailyUsage("u_quota", baseline, baseTime).chatCount)
+        UsageRateGuard.resetAll()
+    }
+
+    @Test
+    fun `NetworkSecurityHelper enforces HTTPS for external URLs and classifies TLS and offline errors cleanly`() {
+        assertTrue(NetworkSecurityHelper.isLoopbackOrPrivateHost("127.0.0.1"))
+        assertTrue(NetworkSecurityHelper.isLoopbackOrPrivateHost("localhost"))
+        assertTrue(NetworkSecurityHelper.isLoopbackOrPrivateHost("100.64.10.2"))
+        assertFalse(NetworkSecurityHelper.isLoopbackOrPrivateHost("api.openai.com"))
+
+        assertEquals("https://api.example.com/v1/chat", NetworkSecurityHelper.enforceHttpsExternalUrl("http://api.example.com/v1/chat"))
+        assertEquals("http://127.0.0.1:48912/oauth2callback", NetworkSecurityHelper.enforceHttpsExternalUrl("http://127.0.0.1:48912/oauth2callback"))
+        assertEquals("http://localhost:8787/health", NetworkSecurityHelper.enforceHttpsExternalUrl("http://localhost:8787/health"))
+
+        val sslMsg = NetworkSecurityHelper.classifyFriendlyNetworkError(
+            SSLHandshakeException("Chain validation failed"),
+            isOfflineNow = false,
+            isAdmin = false
+        )
+        assertTrue(sslMsg.contains("TLS", ignoreCase = true))
+
+        val offlineMsg = NetworkSecurityHelper.classifyFriendlyNetworkError(
+            UnknownHostException("generativelanguage.googleapis.com"),
+            isOfflineNow = true,
+            isAdmin = false
+        )
+        assertTrue(offlineMsg.contains("internet", ignoreCase = true) || offlineMsg.contains("offline", ignoreCase = true))
+
+        val timeoutMsg = NetworkSecurityHelper.classifyFriendlyNetworkError(
+            SocketTimeoutException("timeout"),
+            isOfflineNow = false,
+            isAdmin = false
+        )
+        assertTrue(timeoutMsg.contains("timed out", ignoreCase = true))
+
+        val cleartextMsg = NetworkSecurityHelper.classifyFriendlyNetworkError(
+            IllegalStateException("CLEARTEXT communication to example.com not permitted by network security policy"),
+            isOfflineNow = false,
+            isAdmin = false
+        )
+        assertTrue(cleartextMsg.contains("TLS security policy", ignoreCase = true))
+    }
+
+    @Test
+    fun `VIP daily credits sync for active plans, reset on new Yangon date, and stop on expiry`() {
+        val nowMs = 1_700_000_000_000L
+        val nextDayMs = nowMs + 86_400_000L
+        val plans = VipMembershipPolicy.defaultPlans()
+
+        val v1 = VipEntitlement(
+            userId = "u1",
+            vipTier = VipTier.VIP_V1.id,
+            vipExpiresAtMs = nowMs + 10L * 86_400_000L
+        ).syncDailyCredits(nowMs, plans)
+        assertEquals(500, v1.dailyCreditAllocation)
+        assertEquals(500, v1.remainingCredits)
+
+        val consumed = v1.consumeDailyCredits(12, nowMs, plans)
+        assertEquals(488, consumed.remainingCredits)
+
+        val refreshedNextDay = consumed.syncDailyCredits(nextDayMs, plans)
+        assertEquals(500, refreshedNextDay.remainingCredits)
+
+        val expired = refreshedNextDay.copy(vipExpiresAtMs = nowMs - 1L).syncDailyCredits(nowMs, plans)
+        assertEquals(0, expired.remainingCredits)
+        assertEquals(0, expired.dailyCreditAllocation)
+    }
+
+    @Test
+    fun `Myanmar payment receiver defaults to KBZPay 09 672804206 DAW OHNMAR WIN and feature lines omit No Image Gen`() {
+        val blankConfig = MyanmarPaymentConfig(kbzPayName = "", kbzPayNumber = "")
+        val resolved = blankConfig.effectiveWithDefaults()
+        assertEquals("09 672804206", resolved.kbzPayNumber)
+        assertEquals("DAW OHNMAR WIN", resolved.kbzPayName)
+        assertTrue(resolved.hasConfiguredAccounts())
+
+        val plans = VipMembershipPolicy.defaultPlans()
+        for (tier in listOf(VipTier.VIP_V1, VipTier.VIP_V2, VipTier.VIP_V3)) {
+            val lines = VipMembershipPolicy.planFor(tier, plans).summaryFeatureLines()
+            assertTrue(lines.none { it.contains("image", ignoreCase = true) })
+        }
+        assertTrue(VipMembershipPolicy.planFor(VipTier.VIP_V2, plans).summaryFeatureLines().contains("950 Credit"))
+        assertTrue(VipMembershipPolicy.planFor(VipTier.VIP_V3, plans).summaryFeatureLines().contains("1900 Credit"))
+    }
+
+    @Test
+    fun `OAuth canonicalizeRedirectUri enforces loopback default and strips query fragments`() {
+        assertEquals("http://127.0.0.1:48912/oauth2callback", GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(""))
+        assertEquals("http://127.0.0.1:48912/oauth2callback", GoogleWorkspacePluginsRepository.canonicalizeRedirectUri("invalid-uri"))
+        assertEquals(
+            "http://127.0.0.1:48912/oauth2callback",
+            GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(" http://127.0.0.1:48912/oauth2callback?foo=1#bar ")
+        )
+    }
+
+    @Test
+    fun `mergeStreamingChunk preserves monotonic text and parseStructuredVisual extracts tables, charts, and diffs`() {
+        val s1 = mergeStreamingChunk("", "Hello")
+        assertEquals("Hello", s1)
+        val s2 = mergeStreamingChunk(s1, "Hello World")
+        assertEquals("Hello World", s2)
+        val s3 = mergeStreamingChunk(s2, "Hello")
+        assertEquals("Hello World", s3)
+        val s4 = mergeStreamingChunk("Alpha Beta Gamma", "Beta Gamma Delta")
+        assertEquals("Alpha Beta Gamma Delta", s4)
+
+        val markdown = """
+            | Plan | Price MMK | Credits |
+            | --- | --- | --- |
+            | Vip v1 | 45000 | 500 |
+            | Vip v2 | 75000 | 950 |
+            | Vip v3 | 250000 | 1900 |
+
+            ```diff
+            - val old = 1
+            + val next = 2
+            ```
+        """.trimIndent()
+
+        val visual = parseStructuredVisual(markdown)
+        assertTrue(visual.hasAnyVisual)
+        assertEquals(1, visual.tables.size)
+        assertEquals(3, visual.tables.first().rows.size)
+        assertEquals(1, visual.charts.size)
+        assertEquals(1, visual.diffs.size)
+        assertEquals(2, visual.diffs.first().lines.size)
     }
 }

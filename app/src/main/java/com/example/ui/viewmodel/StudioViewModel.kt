@@ -16,10 +16,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import android.webkit.MimeTypeMap
+import com.example.core.LiveCallCameraState
+import com.example.core.NetworkSecurityHelper
 import com.example.core.SecretRedactor
+import com.example.core.StreamingMessageState
 import com.example.core.isStrictAdminUser
+import com.example.core.mergeStreamingChunk
 import com.example.core.resolveAllUserEmails
 import com.example.core.saveSignedInSessionEmail
+import com.example.ui.components.checkDeviceConcurrentCameraSupport
 import com.example.data.model.AcetateLayerItem
 import com.example.data.model.AcetateLightTablePayload
 import com.example.data.model.AdminUserSummary
@@ -105,6 +110,7 @@ import com.example.data.repository.GoogleWorkspacePluginsRepository
 import com.example.data.repository.MissingOrInvalidApiKeyException
 import com.example.data.repository.Quota429ImageException
 import com.example.data.repository.StudioRepository
+import com.example.data.repository.UsageRateGuard
 import com.example.media.AnimatedReelDirectorEngine
 import com.example.media.BurmeseDubbingEngine
 import com.example.media.CameraMotionStyle
@@ -216,6 +222,13 @@ enum class PendingPhonePickerRequest {
     MEDIA_VIDEOS
 }
 
+data class QueuedOfflineRequest(
+    val prompt: String,
+    val attachments: List<PendingAttachment> = emptyList(),
+    val reason: String = "No internet connection",
+    val queuedAtMs: Long = System.currentTimeMillis()
+)
+
 @OptIn(UnstableApi::class)
 class StudioViewModel(
     private val currentUserId: String,
@@ -259,6 +272,12 @@ class StudioViewModel(
         return runCatching { appContext.getString(R.string.default_web_client_id) }.getOrDefault("").trim()
     }
 
+    fun resolveGoogleOAuthRedirectUri(): String {
+        return GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(
+            byokSettings.value.sharedAdminConfig.googleWorkspaceRedirectUri
+        )
+    }
+
     fun startGooglePluginBrowserOAuth(
         targetPlugins: List<GoogleWorkspacePluginId>,
         label: String
@@ -270,6 +289,7 @@ class StudioViewModel(
             _statusToast.value = msg
             return
         }
+        val redirectUri = resolveGoogleOAuthRedirectUri()
         val cleanTargets = if (targetPlugins.isEmpty()) GoogleWorkspacePluginId.entries else targetPlugins
         activeOAuthJob?.cancel()
         val stateToken = UUID.randomUUID().toString()
@@ -283,10 +303,14 @@ class StudioViewModel(
                 val authUrl = googlePluginsRepo.buildBrowserOAuthUrl(
                     clientId = clientId,
                     targetPlugins = cleanTargets,
-                    stateToken = stateToken
+                    stateToken = stateToken,
+                    redirectUri = redirectUri
                 )
                 val callbackDeferred = async {
-                    googlePluginsRepo.awaitLoopbackOAuthCallback(timeoutMs = 180_000L)
+                    googlePluginsRepo.awaitLoopbackOAuthCallback(
+                        redirectUri = redirectUri,
+                        timeoutMs = 180_000L
+                    )
                 }
                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -375,7 +399,8 @@ class StudioViewModel(
             }
             val token = params["access_token"].orEmpty().trim()
             if (token.isBlank()) {
-                val missing = "Google OAuth did not return an access token. Ensure this Web Client ID allows http://127.0.0.1:48912/oauth2callback in Google Cloud Console."
+                val expectedUri = resolveGoogleOAuthRedirectUri()
+                val missing = "Google OAuth did not return an access token. Ensure this OAuth Client ID authorizes $expectedUri in Google Cloud Console."
                 _globalPluginError.value = missing
                 _statusToast.value = missing
                 return
@@ -724,23 +749,37 @@ class StudioViewModel(
         _messagesLimit.value = (_messagesLimit.value + 60L).coerceAtMost(300L)
     }
 
-    val activeMessages: StateFlow<UiState<List<ChatMessage>>> = combine(_activeSessionId, _messagesLimit) { sid, limit -> sid to limit }
-        .flatMapLatest { (sid, limit) ->
-            if (sid.isNullOrBlank()) {
-                flowOf<UiState<List<ChatMessage>>>(UiState.Success(emptyList()))
-            } else {
-                studioRepository.observeMessages(currentUserId, sid, limit = limit)
-                    .map<List<ChatMessage>, UiState<List<ChatMessage>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load messages"))
+    private val _lockedCompletedMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+
+    val activeMessages: StateFlow<UiState<List<ChatMessage>>> = combine(
+        _activeSessionId,
+        _messagesLimit,
+        _lockedCompletedMessages
+    ) { sid, limit, lockedMap ->
+        Triple(sid, limit, lockedMap[sid].orEmpty())
+    }.flatMapLatest { (sid, limit, lockedForSession) ->
+        if (sid.isNullOrBlank()) {
+            flowOf<UiState<List<ChatMessage>>>(UiState.Success(emptyList()))
+        } else {
+            studioRepository.observeMessages(currentUserId, sid, limit = limit)
+                .map<List<ChatMessage>, UiState<List<ChatMessage>>> { repoList ->
+                    if (lockedForSession.isEmpty()) {
+                        UiState.Success(repoList)
+                    } else {
+                        val existingIds = repoList.asSequence().map { it.id }.toSet()
+                        val missingLocked = lockedForSession.filter { it.id !in existingIds }
+                        UiState.Success(if (missingLocked.isEmpty()) repoList else repoList + missingLocked)
                     }
-            }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load messages"))
+                }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Success(emptyList()))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Success(emptyList()))
 
     private val _selectedMode = MutableStateFlow(StudioMode.CHAT)
     val selectedMode: StateFlow<StudioMode> = _selectedMode.asStateFlow()
@@ -765,6 +804,21 @@ class StudioViewModel(
 
     private val _streamingReplyText = MutableStateFlow<String?>(null)
     val streamingReplyText: StateFlow<String?> = _streamingReplyText.asStateFlow()
+
+    private val _streamingMessageState = MutableStateFlow<StreamingMessageState?>(null)
+    val streamingMessageState: StateFlow<StreamingMessageState?> = _streamingMessageState.asStateFlow()
+
+    private val _pinnedMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val pinnedMessageIds: StateFlow<Set<String>> = _pinnedMessageIds.asStateFlow()
+
+    private val _messageFeedback = MutableStateFlow<Map<String, String>>(emptyMap())
+    val messageFeedback: StateFlow<Map<String, String>> = _messageFeedback.asStateFlow()
+
+    private val _translatedMessages = MutableStateFlow<Map<String, String>>(emptyMap())
+    val translatedMessages: StateFlow<Map<String, String>> = _translatedMessages.asStateFlow()
+
+    private val _translatingMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val translatingMessageIds: StateFlow<Set<String>> = _translatingMessageIds.asStateFlow()
 
     private val _activeAgentSteps = MutableStateFlow<List<AgentStepItem>>(emptyList())
     val activeAgentSteps: StateFlow<List<AgentStepItem>> = _activeAgentSteps.asStateFlow()
@@ -814,6 +868,13 @@ class StudioViewModel(
 
     private val _isLiveVoiceSpeaking = MutableStateFlow(false)
     val isLiveVoiceSpeaking: StateFlow<Boolean> = _isLiveVoiceSpeaking.asStateFlow()
+
+    private val _liveCallCameraState = MutableStateFlow(
+        LiveCallCameraState(
+            supportsConcurrentDual = checkDeviceConcurrentCameraSupport(appContext)
+        )
+    )
+    val liveCallCameraState: StateFlow<LiveCallCameraState> = _liveCallCameraState.asStateFlow()
 
     private var lastLiveVoiceSpokenText: String? = null
     private val liveVoiceHistory = mutableListOf<ChatMessage>()
@@ -866,6 +927,16 @@ class StudioViewModel(
     private var elevenLabsPlayer: MediaPlayer? = null
     private var activeTaskJob: Job? = null
 
+    val isNetworkOnline: StateFlow<Boolean> = NetworkSecurityHelper.observeNetworkConnectivity(appContext)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = NetworkSecurityHelper.isNetworkAvailable(appContext)
+        )
+
+    private val _queuedOfflinePrompt = MutableStateFlow<QueuedOfflineRequest?>(null)
+    val queuedOfflinePrompt: StateFlow<QueuedOfflineRequest?> = _queuedOfflinePrompt.asStateFlow()
+
     init {
         runCatching {
             Firebase.auth.addAuthStateListener(authStateListener)
@@ -879,6 +950,15 @@ class StudioViewModel(
             studioRepository.ensureUserProfile(currentUserId, firstName)
         }
         viewModelScope.launch {
+            var wasOffline = !isNetworkOnline.value
+            isNetworkOnline.collect { online ->
+                if (wasOffline && online && _queuedOfflinePrompt.value != null) {
+                    _statusToast.value = "Back online — tap Retry Queued to send your saved message."
+                }
+                wasOffline = !online
+            }
+        }
+        viewModelScope.launch {
             combine(byokSettings, _isAdminUser) { settings, admin ->
                 val cfg = settings.sharedAdminConfig
                 Triple(admin && cfg.telegramBotEnabled && cfg.telegramBotToken.isNotBlank(), cfg.telegramBotToken.trim(), cfg.telegramBotUsername)
@@ -890,6 +970,169 @@ class StudioViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            combine(vipEntitlement, byokSettings) { ent, cfg ->
+                ent to cfg.sharedAdminConfig.vipPlans
+            }.collect { (ent, plans) ->
+                if (ent.userId.isNotBlank() && ent.effectiveTier() != VipTier.FREE) {
+                    val today = VipMembershipPolicy.todayDateKey()
+                    if (ent.lastCreditResetDate != today) {
+                        studioRepository.syncAndPersistVipDailyCredits(currentUserId, ent, plans)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun beginStreamingReply(
+        sessionId: String,
+        activityStage: String = "Thinking",
+        modelUsed: String = byokSettings.value.currentProviderModel
+    ): String {
+        val stableId = "stream_${UUID.randomUUID()}"
+        _streamingReplyText.value = ""
+        _streamingMessageState.value = StreamingMessageState(
+            messageId = stableId,
+            sessionId = sessionId,
+            text = "",
+            modelUsed = modelUsed,
+            isLockedComplete = false,
+            activityStage = activityStage
+        )
+        return stableId
+    }
+
+    private fun appendStreamingChunk(
+        incoming: String,
+        activityStage: String? = null,
+        modelUsed: String? = null
+    ): String {
+        val current = _streamingReplyText.value.orEmpty()
+        val merged = mergeStreamingChunk(current, incoming)
+        _streamingReplyText.value = merged
+        val curState = _streamingMessageState.value
+        if (curState != null) {
+            _streamingMessageState.value = curState.copy(
+                text = merged,
+                modelUsed = modelUsed ?: curState.modelUsed,
+                activityStage = activityStage ?: if (merged.isNotBlank()) "Streaming" else curState.activityStage,
+                tokenEstimate = (merged.length / 4).coerceAtLeast(1)
+            )
+        }
+        return merged
+    }
+
+    private suspend fun commitAndLockStreamedMessage(
+        sessionId: String,
+        text: String,
+        attachmentType: String = "NONE",
+        attachmentLabel: String? = null,
+        localMediaPath: String? = null,
+        modelUsed: String = "Firechat Ai",
+        artifactJson: String? = null,
+        stepsJson: String? = null
+    ): String? {
+        val currentStreamState = _streamingMessageState.value
+        val insertedId = studioRepository.addMessage(
+            sessionId = sessionId,
+            role = "MODEL",
+            text = text,
+            attachmentType = attachmentType,
+            attachmentLabel = attachmentLabel,
+            localMediaPath = localMediaPath,
+            modelUsed = modelUsed,
+            artifactJson = artifactJson,
+            stepsJson = stepsJson
+        ).getOrNull()
+        val lockedId = insertedId ?: currentStreamState?.messageId ?: "locked_${UUID.randomUUID()}"
+        val lockedMsg = ChatMessage(
+            id = lockedId,
+            sessionId = sessionId,
+            role = "MODEL",
+            text = text,
+            attachmentType = attachmentType,
+            attachmentLabel = attachmentLabel,
+            localMediaPath = localMediaPath,
+            modelUsed = modelUsed,
+            artifactJson = artifactJson,
+            stepsJson = stepsJson
+        )
+        val existingForSession = _lockedCompletedMessages.value[sessionId].orEmpty()
+            .filterNot { it.id == lockedId }
+        _lockedCompletedMessages.value = _lockedCompletedMessages.value +
+            (sessionId to (existingForSession + lockedMsg))
+        if (currentStreamState != null) {
+            _streamingMessageState.value = currentStreamState.copy(
+                messageId = lockedId,
+                text = text,
+                isLockedComplete = true,
+                activityStage = "Complete"
+            )
+        }
+        awaitCommittedMessage(insertedId)
+        _streamingReplyText.value = null
+        _streamingMessageState.value = null
+        return insertedId
+    }
+
+    fun togglePinMessage(messageId: String) {
+        val cur = _pinnedMessageIds.value
+        _pinnedMessageIds.value = if (messageId in cur) cur - messageId else cur + messageId
+    }
+
+    fun submitMessageFeedback(messageId: String, rating: String, detail: String = "") {
+        _messageFeedback.value = _messageFeedback.value + (messageId to rating)
+        val label = if (rating == "UP") "Thanks for the positive feedback!" else "Feedback noted — thank you."
+        _statusToast.value = if (detail.isNotBlank()) "$label (${detail.take(40)})" else label
+    }
+
+    fun translateMessageInPlace(message: ChatMessage) {
+        if (message.text.isBlank()) return
+        if (_translatedMessages.value.containsKey(message.id)) {
+            _translatedMessages.value = _translatedMessages.value - message.id
+            return
+        }
+        val settings = byokSettings.value
+        if (settings.fallbackProviderCandidates().isEmpty()) {
+            _statusToast.value = "Translation requires an active AI provider."
+            return
+        }
+        val hasBurmese = message.text.any { it in '\u1000'..'\u109F' }
+        val targetLang = if (hasBurmese) "clear natural English" else "natural, accurate Burmese (Myanmar Unicode)"
+        viewModelScope.launch {
+            _translatingMessageIds.value = _translatingMessageIds.value + message.id
+            runCatching {
+                geminiRepo.completeCombinedPoolText(
+                    settings = settings,
+                    prompt = "Translate the text below accurately into $targetLang. Preserve formatting and code/numbers verbatim without commentary:\n\n${message.text}",
+                    chatTierMode = ChatTierMode.LOW_CHAT
+                )
+            }.onSuccess { translated ->
+                if (translated.isNotBlank()) {
+                    _translatedMessages.value = _translatedMessages.value + (message.id to translated.trim())
+                }
+            }.onFailure { err ->
+                _statusToast.value = SecretRedactor.sanitizeForUser(err.localizedMessage ?: "Translation failed.", _isAdminUser.value)
+            }
+            _translatingMessageIds.value = _translatingMessageIds.value - message.id
+        }
+    }
+
+    fun dismissQueuedOfflineRequest() {
+        _queuedOfflinePrompt.value = null
+    }
+
+    fun retryQueuedOfflineRequest(): Boolean {
+        val queued = _queuedOfflinePrompt.value ?: return false
+        if (!isNetworkOnline.value) {
+            _statusToast.value = "Still offline — check Wi-Fi or mobile data and try again."
+            return false
+        }
+        if (_pendingAttachments.value.isEmpty() && queued.attachments.isNotEmpty()) {
+            _pendingAttachments.value = queued.attachments
+        }
+        _queuedOfflinePrompt.value = null
+        return submitInput(queued.prompt, skipUserMessageInsert = false)
     }
 
     fun consumePendingPhonePickerAction() {
@@ -1094,7 +1337,7 @@ class StudioViewModel(
             isAdminUser = isStrictAuthenticatedAdmin(),
             entitlement = vipEntitlement.value,
             plans = byokSettings.value.sharedAdminConfig.vipPlans,
-            dailyUsage = dailyUsage.value
+            dailyUsage = UsageRateGuard.effectiveDailyUsage(currentUserId, dailyUsage.value)
         )
     }
 
@@ -2210,8 +2453,30 @@ class StudioViewModel(
                 _statusToast.value = vipDecision.reason
                 return false
             }
+            if (!isNetworkOnline.value) {
+                _queuedOfflinePrompt.value = QueuedOfflineRequest(
+                    prompt = text,
+                    attachments = emptyList(),
+                    reason = "You appear to be offline."
+                )
+                _statusToast.value = "Offline — Team request saved in banner. Reconnect to send."
+                return false
+            }
+            val rateDecision = UsageRateGuard.checkAndReserve(
+                userId = currentUserId,
+                tier = vipDecision.effectiveTier,
+                isAdminUser = isStrictAuthenticatedAdmin(),
+                category = UsageCategory.CHAT
+            )
+            if (!rateDecision.allowed) {
+                _statusToast.value = rateDecision.reason
+                return false
+            }
+            UsageRateGuard.recordOptimisticUsage(currentUserId, UsageCategory.CHAT, dailyUsage.value)
+            _queuedOfflinePrompt.value = null
             _pendingAttachments.value = emptyList()
             viewModelScope.launch {
+                studioRepository.incrementDailyUsage(currentUserId, UsageCategory.CHAT)
                 val sid = ensureSessionForInput("Team: ${teamTask.take(40)}", null)
                 if (!skipUserMessageInsert) {
                     studioRepository.addMessage(sid, "USER", teamTask, modelUsed = "Teams · ${_selectedTeamTopology.value.shortLabel}")
@@ -2520,6 +2785,37 @@ class StudioViewModel(
             return true
         }
 
+        val requiresCloudNetwork = !isLocalWorkspaceFlow &&
+            !isDeterministicArtifactMutation &&
+            proCap?.category != ProCategory.ON_DEVICE_PIXEL
+
+        if (requiresCloudNetwork && !isNetworkOnline.value) {
+            _queuedOfflinePrompt.value = QueuedOfflineRequest(
+                prompt = text,
+                attachments = effectiveAttachments,
+                reason = "No internet connection."
+            )
+            _statusToast.value = "You are offline. Message saved in banner — tap Retry Queued when back online."
+            return false
+        }
+
+        if (requiresCloudNetwork) {
+            val activeRateTier = vipCategoryDecision?.effectiveTier
+                ?: vipImageDecision?.effectiveTier
+                ?: effectiveVipTier.value
+            val rateDecision = UsageRateGuard.checkAndReserve(
+                userId = currentUserId,
+                tier = activeRateTier,
+                isAdminUser = isStrictAuthenticatedAdmin(),
+                category = usageCategoryForRequest
+            )
+            if (!rateDecision.allowed) {
+                _statusToast.value = rateDecision.reason
+                return false
+            }
+        }
+
+        _queuedOfflinePrompt.value = null
         lastAttemptText = text
         lastAttemptAttachments = effectiveAttachments
         _pendingAttachments.value = emptyList()
@@ -2553,7 +2849,26 @@ class StudioViewModel(
                 withTimeout(timeoutMs) {
                     val sid = ensureSessionForInput(text, firstEff)
                     if (!isLocalWorkspaceFlow) {
-                        launch { studioRepository.incrementDailyUsage(currentUserId, usageCategoryForRequest) }
+                        UsageRateGuard.recordOptimisticUsage(currentUserId, usageCategoryForRequest, dailyUsage.value)
+                        launch {
+                            studioRepository.incrementDailyUsage(currentUserId, usageCategoryForRequest)
+                            val ent = vipEntitlement.value
+                            if (!isStrictAuthenticatedAdmin() && ent.effectiveTier() != VipTier.FREE) {
+                                val creditCost = when (usageCategoryForRequest) {
+                                    UsageCategory.RECAP -> 5
+                                    UsageCategory.VIDEO -> 5
+                                    UsageCategory.VOICE -> 2
+                                    UsageCategory.IMAGE -> 3
+                                    UsageCategory.CHAT -> 1
+                                }
+                                studioRepository.consumeVipDailyCredits(
+                                    userId = currentUserId,
+                                    currentEnt = ent,
+                                    cost = creditCost,
+                                    plans = effectiveSettings.sharedAdminConfig.vipPlans
+                                )
+                            }
+                        }
                     }
                     val userPrompt = text.ifBlank {
                         when (firstEff?.type) {
@@ -2744,15 +3059,13 @@ class StudioViewModel(
                 if (partialText.isNotBlank()) {
                     val sid = _activeSessionId.value
                     if (!sid.isNullOrBlank()) {
-                        val addedId = runCatching {
-                            studioRepository.addMessage(
+                        runCatching {
+                            commitAndLockStreamedMessage(
                                 sessionId = sid,
-                                role = "MODEL",
                                 text = "$partialText\n\n*(Response stopped due to network timeout — tap Regenerate or Retry to continue.)*",
                                 modelUsed = byokSettings.value.currentProviderModel
-                            ).getOrNull()
-                        }.getOrNull()
-                        awaitCommittedMessage(addedId)
+                            )
+                        }
                     }
                 } else {
                     postInlineErrorMessage(
@@ -2767,11 +3080,22 @@ class StudioViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MissingOrInvalidApiKeyException) {
+                val partialText = _streamingReplyText.value?.trim().orEmpty()
                 val rawDiag = e.message?.takeUnless { it.contains("Gateway", ignoreCase = true) }
                     ?: "All active API keys in the pool were rejected or unavailable. Open Admin Control to check keys."
                 val cleanMsg = SecretRedactor.sanitizeForUser(rawDiag, _isAdminUser.value)
+                val sid = _activeSessionId.value
+                if (partialText.isNotBlank() && !sid.isNullOrBlank()) {
+                    runCatching {
+                        commitAndLockStreamedMessage(
+                            sessionId = sid,
+                            text = "$partialText\n\n*(Interrupted: $cleanMsg)*",
+                            modelUsed = byokSettings.value.currentProviderModel
+                        )
+                    }
+                }
                 postInlineErrorMessage(
-                    sessionId = _activeSessionId.value,
+                    sessionId = sid,
                     rawMessage = cleanMsg,
                     isApiKeyError = false,
                     canRetry = true,
@@ -2793,26 +3117,23 @@ class StudioViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Task failed: ${SecretRedactor.sanitize(e.message)}")
                 val partialText = _streamingReplyText.value?.trim().orEmpty()
-                if (partialText.isNotBlank()) {
-                    val sid = _activeSessionId.value
-                    if (!sid.isNullOrBlank()) {
-                        val addedId = runCatching {
-                            studioRepository.addMessage(
-                                sessionId = sid,
-                                role = "MODEL",
-                                text = "$partialText\n\n*(Stream interrupted — tap Regenerate to continue.)*",
-                                modelUsed = byokSettings.value.currentProviderModel
-                            ).getOrNull()
-                        }.getOrNull()
-                        awaitCommittedMessage(addedId)
+                val cleanMsg = NetworkSecurityHelper.classifyFriendlyNetworkError(
+                    error = e,
+                    isOfflineNow = !isNetworkOnline.value,
+                    isAdmin = _isAdminUser.value
+                )
+                val sid = _activeSessionId.value
+                if (partialText.isNotBlank() && !sid.isNullOrBlank()) {
+                    runCatching {
+                        commitAndLockStreamedMessage(
+                            sessionId = sid,
+                            text = "$partialText\n\n*(Stream interrupted: $cleanMsg)*",
+                            modelUsed = byokSettings.value.currentProviderModel
+                        )
                     }
                 } else {
-                    val cleanMsg = SecretRedactor.sanitizeForUser(
-                        e.localizedMessage ?: "Operation failed. Please check your connection and try again.",
-                        _isAdminUser.value
-                    )
                     postInlineErrorMessage(
-                        sessionId = _activeSessionId.value,
+                        sessionId = sid,
                         rawMessage = cleanMsg,
                         isApiKeyError = false,
                         canRetry = true,
@@ -2825,6 +3146,7 @@ class StudioViewModel(
                 _pipelineProgress.value = PipelineProgressState()
                 _inlineMediaProgress.value = InlineMediaProgressState()
                 _streamingReplyText.value = null
+                _streamingMessageState.value = null
                 _activeAgentSteps.value = emptyList()
             }
         }
@@ -3136,12 +3458,21 @@ class StudioViewModel(
         }
         val finalPrompt = if (webGroundingNote.isNotBlank()) "$prompt\n$webGroundingNote" else prompt
 
-        val buffer = StringBuilder()
+        var mergedReply = ""
         var actualModelUsed = settings.currentProviderModel
         val groundingLinks = mutableListOf<WebLinkCardInfo>()
         val failoverNotices = mutableListOf<String>()
         if (settings.fallbackProviderCandidates().isNotEmpty()) {
-            _streamingReplyText.value = ""
+            beginStreamingReply(
+                sessionId = sessionId,
+                activityStage = when {
+                    wantsLiveSearch || nonVideoUrls.isNotEmpty() -> "Searching"
+                    mcpContext.isNotBlank() -> "Executing"
+                    imageBitmaps.isNotEmpty() -> "Analyzing"
+                    else -> "Thinking"
+                },
+                modelUsed = actualModelUsed
+            )
             geminiRepo.streamChatWithAutoFailover(
                 settings = settings,
                 prompt = finalPrompt,
@@ -3173,15 +3504,13 @@ class StudioViewModel(
                     if (notice !in failoverNotices) failoverNotices.add(notice)
                 }
             ).collect { partial ->
-                if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                    buffer.clear()
-                    buffer.append(partial)
-                    _streamingReplyText.value = partial
+                if (partial.isNotBlank()) {
+                    mergedReply = appendStreamingChunk(partial, modelUsed = actualModelUsed)
                 }
             }
         }
 
-        val rawReply = buffer.toString()
+        val rawReply = mergedReply
         val finalReply = if (rawReply.isNotBlank() && failoverNotices.isNotEmpty()) {
             "> **Failover:** ${failoverNotices.joinToString(" | ")}\n\n$rawReply"
         } else {
@@ -3264,9 +3593,8 @@ class StudioViewModel(
                 }
             }
 
-            val insertedId = studioRepository.addMessage(
+            commitAndLockStreamedMessage(
                 sessionId = sessionId,
-                role = "MODEL",
                 text = finalReply.ifBlank {
                     if (fetchedWebImages.isNotEmpty()) {
                         "Found ${fetchedWebImages.size} verified stock photo(s) matching \"$prompt\"."
@@ -3280,14 +3608,15 @@ class StudioViewModel(
                 modelUsed = if (finalReply.isNotBlank()) actualModelUsed else "Stock Media",
                 artifactJson = webArtifactJson,
                 stepsJson = if (realSearchSteps.isNotEmpty()) json.encodeToString(realSearchSteps) else null
-            ).getOrNull()
-            awaitCommittedMessage(insertedId)
+            )
             studioRepository.updateSession(
                 sessionId = sessionId,
                 lastMessagePreview = finalReply.ifBlank { "Stock Media Results" }.take(120)
             )
+        } else {
+            _streamingReplyText.value = null
+            _streamingMessageState.value = null
         }
-        _streamingReplyText.value = null
     }
 
     private suspend fun runGoogleWorkspacePluginPipeline(
@@ -3349,10 +3678,10 @@ class StudioViewModel(
             )
         )
 
-        val buffer = StringBuilder()
+        var mergedWorkspaceReply = ""
         var actualModelUsed = plugin.title
         if (settings.fallbackProviderCandidates().isNotEmpty()) {
-            _streamingReplyText.value = ""
+            beginStreamingReply(sessionId = sessionId, activityStage = "Analyzing", modelUsed = plugin.title)
             val currentMessages = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val groundedPrompt = buildString {
                 appendLine(userPrompt)
@@ -3376,16 +3705,14 @@ class StudioViewModel(
                         }
                     }
                 ).collect { partial ->
-                    if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                        buffer.clear()
-                        buffer.append(partial)
-                        _streamingReplyText.value = partial
+                    if (partial.isNotBlank()) {
+                        mergedWorkspaceReply = appendStreamingChunk(partial, modelUsed = actualModelUsed)
                     }
                 }
             }
         }
 
-        val finalReply = buffer.toString().trim().ifBlank { data.summaryMarkdown }
+        val finalReply = mergedWorkspaceReply.trim().ifBlank { data.summaryMarkdown }
         val artifactJson = if (data.links.isNotEmpty()) {
             json.encodeToString(
                 MessageArtifactInfo(
@@ -3396,20 +3723,17 @@ class StudioViewModel(
             )
         } else null
 
-        val insertedId = studioRepository.addMessage(
+        commitAndLockStreamedMessage(
             sessionId = sessionId,
-            role = "MODEL",
             text = finalReply,
             modelUsed = if (actualModelUsed == plugin.title) plugin.title else "${plugin.title} · $actualModelUsed",
             artifactJson = artifactJson,
             stepsJson = json.encodeToString(_activeAgentSteps.value)
-        ).getOrNull()
-        awaitCommittedMessage(insertedId)
+        )
         studioRepository.updateSession(
             sessionId = sessionId,
             lastMessagePreview = finalReply.take(120)
         )
-        _streamingReplyText.value = null
     }
 
     private suspend fun runContentSlashCommandPipeline(
@@ -3497,10 +3821,10 @@ class StudioViewModel(
         """.trimIndent()
 
         val imageBitmaps = attachments.filter { it.type == "IMAGE" }.mapNotNull { it.previewBitmap }
-        val buffer = StringBuilder()
+        var mergedSlash = ""
         var actualModelUsed = settings.currentProviderModel
         val failoverNotices = mutableListOf<String>()
-        _streamingReplyText.value = ""
+        beginStreamingReply(sessionId = sessionId, activityStage = "Thinking", modelUsed = actualModelUsed)
         geminiRepo.streamChatWithAutoFailover(
             settings = settings,
             prompt = fullPrompt,
@@ -3518,14 +3842,12 @@ class StudioViewModel(
                 if (note !in failoverNotices) failoverNotices.add(note)
             }
         ).collect { partial ->
-            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                buffer.clear()
-                buffer.append(partial)
-                _streamingReplyText.value = partial
+            if (partial.isNotBlank()) {
+                mergedSlash = appendStreamingChunk(partial, modelUsed = actualModelUsed)
             }
         }
 
-        val rawSlashReply = buffer.toString().trim()
+        val rawSlashReply = mergedSlash.trim()
         val finalReply = if (rawSlashReply.isNotBlank() && failoverNotices.isNotEmpty()) {
             "> **Failover:** ${failoverNotices.joinToString(" | ")}\n\n$rawSlashReply"
         } else {
@@ -3569,18 +3891,15 @@ class StudioViewModel(
             AgentStepItem("sc3", step3Title, spokenNote, AgentStepStatus.DONE)
         )
         byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
-        val insertedId = studioRepository.addMessage(
+        commitAndLockStreamedMessage(
             sessionId = sessionId,
-            role = "MODEL",
             text = finalReply,
             attachmentType = if (generatedAudioPath != null) "AUDIO" else "NONE",
             attachmentLabel = generatedAudioLabel,
             localMediaPath = generatedAudioPath,
             modelUsed = actualModelUsed,
             stepsJson = json.encodeToString(finalSteps)
-        ).getOrNull()
-        awaitCommittedMessage(insertedId)
-        _streamingReplyText.value = null
+        )
         _activeAgentSteps.value = emptyList()
         studioRepository.updateSession(sessionId, lastMessagePreview = "${command.cmdLabel}: ${finalReply.take(100)}")
     }
@@ -5536,9 +5855,9 @@ class StudioViewModel(
             $topicOrHistory
         """.trimIndent()
 
-        val buffer = StringBuilder()
+        var fullOutputRaw = ""
         var actualModelUsed = settings.currentProviderModel
-        _streamingReplyText.value = ""
+        beginStreamingReply(sessionId = sessionId, activityStage = "Planning", modelUsed = actualModelUsed)
         geminiRepo.streamChatWithAutoFailover(
             settings = settings,
             prompt = advisorPrompt,
@@ -5550,14 +5869,13 @@ class StudioViewModel(
                 actualModelUsed = if (prov == AiProvider.GEMINI) m else "${prov.displayName} · $m"
             }
         ).collect { partial ->
-            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                buffer.clear()
-                buffer.append(partial)
-                _streamingReplyText.value = partial.substringBefore("===BURMESE_SPOKEN_SCRIPT===").trim()
+            if (partial.isNotBlank()) {
+                fullOutputRaw = mergeStreamingChunk(fullOutputRaw, partial)
+                appendStreamingChunk(fullOutputRaw.substringBefore("===BURMESE_SPOKEN_SCRIPT===").trim(), modelUsed = actualModelUsed)
             }
         }
 
-        val fullOutput = buffer.toString().trim()
+        val fullOutput = fullOutputRaw.trim()
         val marker = "===BURMESE_SPOKEN_SCRIPT==="
         val displayMarkdown = fullOutput.substringBefore(marker).trim()
             .ifBlank { fullOutput }
@@ -5600,18 +5918,15 @@ class StudioViewModel(
         )
 
         byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
-        val insertedId = studioRepository.addMessage(
+        commitAndLockStreamedMessage(
             sessionId = sessionId,
-            role = "MODEL",
             text = displayMarkdown,
             attachmentType = if (audioResult != null) "AUDIO" else "NONE",
             attachmentLabel = if (audioResult != null) "Firechat ai" else null,
             localMediaPath = audioResult?.first,
             modelUsed = "FireChat 1Pro · $actualModelUsed",
             stepsJson = json.encodeToString(finalSteps)
-        ).getOrNull()
-        awaitCommittedMessage(insertedId)
-        _streamingReplyText.value = null
+        )
         _activeAgentSteps.value = emptyList()
 
         if (audioResult != null) {
@@ -5670,9 +5985,9 @@ class StudioViewModel(
             $userBrief
         """.trimIndent()
 
-        val buffer = StringBuilder()
+        var mergedPromptIdea = ""
         var actualModelUsed = settings.currentProviderModel
-        _streamingReplyText.value = ""
+        beginStreamingReply(sessionId = sessionId, activityStage = "Planning", modelUsed = actualModelUsed)
         geminiRepo.streamChatWithAutoFailover(
             settings = settings,
             prompt = promptArchitectInstruction,
@@ -5684,29 +5999,24 @@ class StudioViewModel(
                 actualModelUsed = if (prov == AiProvider.GEMINI) m else "${prov.displayName} · $m"
             }
         ).collect { partial ->
-            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                buffer.clear()
-                buffer.append(partial)
-                _streamingReplyText.value = partial
+            if (partial.isNotBlank()) {
+                mergedPromptIdea = appendStreamingChunk(partial, modelUsed = actualModelUsed)
             }
         }
 
-        val finalReply = buffer.toString().trim()
+        val finalReply = mergedPromptIdea.trim()
         val finalSteps = listOf(
             AgentStepItem("pi1", "Detected Intent & Needs", "Matched session history & brief", AgentStepStatus.DONE),
             AgentStepItem("pi2", "Structured Creative Ideas", "3 tailored directions", AgentStepStatus.DONE),
             AgentStepItem("pi3", "Built Copy-Ready Prompts", "Formatted via $actualModelUsed", AgentStepStatus.DONE)
         )
         byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
-        val insertedId = studioRepository.addMessage(
+        commitAndLockStreamedMessage(
             sessionId = sessionId,
-            role = "MODEL",
             text = finalReply,
             modelUsed = "Prompt Idea · $actualModelUsed",
             stepsJson = json.encodeToString(finalSteps)
-        ).getOrNull()
-        awaitCommittedMessage(insertedId)
-        _streamingReplyText.value = null
+        )
         _activeAgentSteps.value = emptyList()
         studioRepository.updateSession(sessionId, lastMessagePreview = "Prompt Idea: ${userBrief.take(80)}")
     }
@@ -7294,7 +7604,7 @@ class StudioViewModel(
         }
     }
 
-    // Two-Way Burmese Voice-Only Live Voice Call (AI Speaks First)
+    // Two-Way Burmese Voice + CameraX Live Call (AI Speaks First, Endless Hands-Free Loop + Barge-In)
     fun setLiveVoiceOpen(open: Boolean, deferGreeting: Boolean = false) {
         if (open) {
             val voiceDecision = evaluateVipGate(UsageCategory.VOICE)
@@ -7317,6 +7627,11 @@ class StudioViewModel(
             _liveVoiceMuted.value = false
             _liveVoiceError.value = null
             _liveVoiceLastReply.value = ""
+            _liveCallCameraState.value = _liveCallCameraState.value.copy(
+                cameraEnabled = false,
+                isInspectingFrame = false,
+                lastInspectedSummary = ""
+            )
             lastLiveVoiceSpokenText = null
             liveVoiceHistory.clear()
             liveVoiceNoMatchRetries = 0
@@ -7333,12 +7648,120 @@ class StudioViewModel(
             _liveVoiceMuted.value = false
             _liveVoiceError.value = null
             _liveVoiceLastReply.value = ""
+            _liveCallCameraState.value = _liveCallCameraState.value.copy(
+                cameraEnabled = false,
+                dualPipEnabled = false,
+                isInspectingFrame = false,
+                lastInspectedSummary = ""
+            )
             lastLiveVoiceSpokenText = null
             liveVoiceHistory.clear()
             voiceController.stopListening()
             voiceController.stopSpeaking()
             voiceController.setSpeakerphone(true)
             stopActiveAudioPlayer()
+        }
+    }
+
+    fun toggleLiveCallCamera(enabled: Boolean) {
+        _liveCallCameraState.value = _liveCallCameraState.value.copy(
+            cameraEnabled = enabled,
+            isInspectingFrame = false
+        )
+    }
+
+    fun flipLiveCallCamera() {
+        val cur = _liveCallCameraState.value
+        _liveCallCameraState.value = cur.copy(lensFacingFront = !cur.lensFacingFront)
+    }
+
+    fun toggleLiveCallDualPip() {
+        val cur = _liveCallCameraState.value
+        if (cur.supportsConcurrentDual) {
+            _liveCallCameraState.value = cur.copy(dualPipEnabled = !cur.dualPipEnabled)
+        }
+    }
+
+    fun handleLiveCallCameraError(message: String) {
+        _liveVoiceError.value = message
+    }
+
+    fun inspectLiveCameraFrame(bitmap: Bitmap) {
+        if (!_liveVoiceOpen.value) return
+        val settings = byokSettings.value
+        if (settings.fallbackProviderCandidates().isEmpty()) {
+            _liveVoiceError.value = "No active AI vision provider configured for Live Camera inspection."
+            return
+        }
+        activeTaskJob?.cancel()
+        voiceController.stopListening()
+        voiceController.stopSpeakingOnly()
+        stopActiveAudioPlayer()
+
+        activeTaskJob = viewModelScope.launch {
+            _liveCallCameraState.value = _liveCallCameraState.value.copy(isInspectingFrame = true)
+            _isAgentTaskRunning.value = true
+            _liveVoiceError.value = null
+            try {
+                val recentVoiceContext = liveVoiceHistory.takeLast(4).joinToString("\n") { msg ->
+                    "${msg.role}: ${msg.text.take(180)}"
+                }
+                val inspectPrompt = """
+                    [LIVE CAMERA FRAME INSPECTION — Firechat ai]
+                    ${if (recentVoiceContext.isNotBlank()) "Recent voice context:\n$recentVoiceContext\n\n" else ""}Look closely at what is shown in the user's live camera view right now.
+                    Describe and answer clearly in natural spoken Burmese (Myanmar Unicode ONLY, 2–3 concise sentences).
+                    Do NOT use markdown, bullets, code blocks, or English sentences.
+                """.trimIndent()
+                val visionReply = geminiRepo.completeCombinedPoolText(
+                    settings = settings,
+                    prompt = inspectPrompt,
+                    attachedImages = listOf(bitmap),
+                    personalPreferences = currentPersonalPreferences(),
+                    chatTierMode = settings.chatTierMode
+                ).replace(Regex("[#*`>]+"), "").trim()
+
+                val cleanReply = visionReply.ifBlank {
+                    "ကင်မရာမြင်ကွင်းကို ရှင်းရှင်းလင်းလင်း မမြင်ရသေးပါ။ နောက်တစ်ကြိမ် ထပ်ပြပေးပါခင်ဗျာ။"
+                }
+                liveVoiceHistory.add(ChatMessage(id = "lv_cam_u_${System.currentTimeMillis()}", role = "USER", text = "[Shared live camera frame]"))
+                liveVoiceHistory.add(ChatMessage(id = "lv_cam_m_${System.currentTimeMillis()}", role = "MODEL", text = cleanReply))
+                _liveCallCameraState.value = _liveCallCameraState.value.copy(
+                    isInspectingFrame = false,
+                    lastInspectedSummary = cleanReply
+                )
+                _liveVoiceLastReply.value = cleanReply
+                _isAgentTaskRunning.value = false
+
+                val clip = geminiRepo.synthesizeVoiceStudioAudioWithPoolDetailed(
+                    context = appContext,
+                    settings = settings,
+                    text = cleanReply,
+                    voiceSettings = voiceStudioSettings.value
+                ).getOrNull()
+
+                if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                    if (clip != null) {
+                        playAudioFilePath(clip.first) {
+                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) startVoiceTurn()
+                        }
+                    } else {
+                        voiceController.speakReply(cleanReply) {
+                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) startVoiceTurn()
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _liveVoiceError.value = NetworkSecurityHelper.classifyFriendlyNetworkError(
+                    error = e,
+                    isOfflineNow = !isNetworkOnline.value,
+                    isAdmin = _isAdminUser.value
+                )
+            } finally {
+                _isAgentTaskRunning.value = false
+                _liveCallCameraState.value = _liveCallCameraState.value.copy(isInspectingFrame = false)
+            }
         }
     }
 
@@ -7349,21 +7772,29 @@ class StudioViewModel(
             _liveVoiceError.value = null
             val greetingText = "မင်္ဂလာပါ။ ကျွန်တော် Firechat ai ပါ။ ဒီနေ့ ဘာကူညီပေးရမလဲခင်ဗျာ။"
             try {
-                val clipRes = geminiRepo.synthesizeVoiceStudioAudioWithPoolDetailed(
+                val clip = geminiRepo.synthesizeVoiceStudioAudioWithPoolDetailed(
                     context = appContext,
                     settings = byokSettings.value,
                     text = greetingText,
                     voiceSettings = voiceStudioSettings.value
-                )
-                val clip = clipRes.getOrElse { throw it }
+                ).getOrNull()
                 liveVoiceHistory.add(
                     ChatMessage(id = "lv_greet_${System.currentTimeMillis()}", role = "MODEL", text = greetingText)
                 )
+                _liveVoiceLastReply.value = greetingText
                 _isAgentTaskRunning.value = false
                 if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
-                    playAudioFilePath(clip.first) {
-                        if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
-                            startVoiceTurn()
+                    if (clip != null) {
+                        playAudioFilePath(clip.first) {
+                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                                startVoiceTurn()
+                            }
+                        }
+                    } else {
+                        voiceController.speakReply(greetingText) {
+                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                                startVoiceTurn()
+                            }
                         }
                     }
                 }
@@ -7371,10 +7802,13 @@ class StudioViewModel(
                 throw e
             } catch (e: Exception) {
                 _isAgentTaskRunning.value = false
-                _liveVoiceError.value = SecretRedactor.sanitizeForUser(
-                    e.localizedMessage ?: "Burmese voice synthesis failed across all configured providers.",
-                    _isAdminUser.value
-                )
+                if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                    voiceController.speakReply(greetingText) {
+                        if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                            startVoiceTurn()
+                        }
+                    }
+                }
             }
         }
     }
@@ -7420,10 +7854,12 @@ class StudioViewModel(
         _isAgentTaskRunning.value = false
         _liveVoiceMuted.value = false
         _liveVoiceError.value = null
+        _liveCallCameraState.value = _liveCallCameraState.value.copy(isInspectingFrame = false)
         liveVoiceNoMatchRetries = 0
-        voiceController.stopSpeaking()
+        voiceController.stopSpeakingOnly()
         stopActiveAudioPlayer()
         _streamingReplyText.value = null
+        _streamingMessageState.value = null
         _activeAgentSteps.value = emptyList()
         startVoiceTurn()
     }
@@ -7439,113 +7875,146 @@ class StudioViewModel(
         _voiceLanguageCode.value = "my-MM"
         _liveVoiceError.value = null
         voiceController.clearError()
-        voiceController.stopSpeaking()
+        voiceController.stopSpeakingOnly()
         stopActiveAudioPlayer()
 
         val processSpokenText: (String) -> Unit = { spokenText ->
             val voiceDecision = evaluateVipGate(UsageCategory.VOICE)
             if (!voiceDecision.allowed) {
                 _liveVoiceError.value = voiceDecision.reason ?: "Daily Burmese Live Voice quota reached."
+            } else if (!isNetworkOnline.value) {
+                _liveVoiceError.value = "You are offline. Reconnect to continue Burmese Live Voice."
             } else {
-                liveVoiceNoMatchRetries = 0
-                lastLiveVoiceSpokenText = spokenText
-                activeTaskJob?.cancel()
-                activeTaskJob = viewModelScope.launch {
-                    _isAgentTaskRunning.value = true
-                    _liveVoiceError.value = null
-                    launch { studioRepository.incrementDailyUsage(currentUserId, UsageCategory.VOICE) }
-                    try {
-                        withTimeout(90_000L) {
-                        val activeSettings = byokSettings.value
-                        val effectiveTier = when {
-                            activeSettings.chatTierMode == ChatTierMode.PRO_CHAT && !activeSettings.sharedAdminConfig.allowProChat -> ChatTierMode.BALANCED_CHAT
-                            activeSettings.chatTierMode == ChatTierMode.MAKE_CODE && !activeSettings.sharedAdminConfig.allowMakeCode -> ChatTierMode.BALANCED_CHAT
-                            else -> activeSettings.chatTierMode
+                val voiceRateDecision = UsageRateGuard.checkAndReserve(
+                    userId = currentUserId,
+                    tier = voiceDecision.effectiveTier,
+                    isAdminUser = isStrictAuthenticatedAdmin(),
+                    category = UsageCategory.VOICE
+                )
+                if (!voiceRateDecision.allowed) {
+                    _liveVoiceError.value = voiceRateDecision.reason ?: "Please wait a moment before speaking again."
+                } else {
+                    liveVoiceNoMatchRetries = 0
+                    lastLiveVoiceSpokenText = spokenText
+                    activeTaskJob?.cancel()
+                    activeTaskJob = viewModelScope.launch {
+                        _isAgentTaskRunning.value = true
+                        _liveVoiceError.value = null
+                        UsageRateGuard.recordOptimisticUsage(currentUserId, UsageCategory.VOICE, dailyUsage.value)
+                        launch {
+                            studioRepository.incrementDailyUsage(currentUserId, UsageCategory.VOICE)
+                            val ent = vipEntitlement.value
+                            if (!isStrictAuthenticatedAdmin() && ent.effectiveTier() != VipTier.FREE) {
+                                studioRepository.consumeVipDailyCredits(
+                                    userId = currentUserId,
+                                    currentEnt = ent,
+                                    cost = 2,
+                                    plans = settings.sharedAdminConfig.vipPlans
+                                )
+                            }
                         }
-                        val effectiveSettings = activeSettings.copy(chatTierMode = effectiveTier)
-
-                        val liveVoicePrompt = """
-                            [LIVE BURMESE VOICE CALL — Firechat ai]
-                            You are Firechat ai speaking directly on a real-time phone call in natural, warm conversational Burmese (Myanmar Unicode ONLY).
-                            STRICT RULES:
-                            - Reply EXCLUSIVELY in natural spoken Burmese (မြန်မာဘာသာစကားဖြင့်သာ).
-                            - Never output English sentences, markdown headings, bullet symbols, code blocks, URLs, or tables.
-                            - Speak warmly and concisely (2–4 conversational Burmese sentences unless the user asks for more detail).
-                            - User spoke: $spokenText
-                        """.trimIndent()
-
-                        liveVoiceHistory.add(
-                            ChatMessage(id = "lv_u_${System.currentTimeMillis()}", role = "USER", text = spokenText)
-                        )
-                        val historySlice = liveVoiceHistory.takeLast(10)
-                        val buffer = StringBuilder()
-                        geminiRepo.streamChatWithAutoFailover(
-                            settings = effectiveSettings,
-                            prompt = liveVoicePrompt,
-                            historyMessages = historySlice,
-                            personalPreferences = currentPersonalPreferences(),
-                            onModelAutoMigrated = { workingProv, workingModel ->
-                                if (workingProv == AiProvider.GEMINI) {
-                                    byokVault.selectActiveProviderAndModel(workingProv, workingModel)
+                        try {
+                            withTimeout(90_000L) {
+                                val activeSettings = byokSettings.value
+                                val effectiveTier = when {
+                                    activeSettings.chatTierMode == ChatTierMode.PRO_CHAT && !activeSettings.sharedAdminConfig.allowProChat -> ChatTierMode.BALANCED_CHAT
+                                    activeSettings.chatTierMode == ChatTierMode.MAKE_CODE && !activeSettings.sharedAdminConfig.allowMakeCode -> ChatTierMode.BALANCED_CHAT
+                                    else -> activeSettings.chatTierMode
                                 }
-                            }
-                        ).collect { partial ->
-                            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                                buffer.clear()
-                                buffer.append(partial)
-                            }
-                        }
+                                val effectiveSettings = activeSettings.copy(chatTierMode = effectiveTier)
 
-                        val finalSpokenReply = buffer.toString().replace(Regex("[#*`>]+"), "").trim()
-                        _streamingReplyText.value = null
-                        _liveVoiceLastReply.value = ""
+                                val liveVoicePrompt = """
+                                    [LIVE BURMESE VOICE CALL — Firechat ai]
+                                    You are Firechat ai speaking directly on a real-time phone call in natural, warm conversational Burmese (Myanmar Unicode ONLY).
+                                    STRICT RULES:
+                                    - Reply EXCLUSIVELY in natural spoken Burmese (မြန်မာဘာသာစကားဖြင့်သာ).
+                                    - Never output English sentences, markdown headings, bullet symbols, code blocks, URLs, or tables.
+                                    - Speak warmly and concisely (2–4 conversational Burmese sentences unless the user asks for more detail).
+                                    - User spoke: $spokenText
+                                """.trimIndent()
 
-                        if (finalSpokenReply.isBlank()) {
-                            throw IllegalStateException("Empty voice response received from provider.")
-                        }
+                                liveVoiceHistory.add(
+                                    ChatMessage(id = "lv_u_${System.currentTimeMillis()}", role = "USER", text = spokenText)
+                                )
+                                val historySlice = liveVoiceHistory.takeLast(10)
+                                var mergedVoiceReply = ""
+                                geminiRepo.streamChatWithAutoFailover(
+                                    settings = effectiveSettings,
+                                    prompt = liveVoicePrompt,
+                                    historyMessages = historySlice,
+                                    personalPreferences = currentPersonalPreferences(),
+                                    onModelAutoMigrated = { workingProv, workingModel ->
+                                        if (workingProv == AiProvider.GEMINI) {
+                                            byokVault.selectActiveProviderAndModel(workingProv, workingModel)
+                                        }
+                                    }
+                                ).collect { partial ->
+                                    if (partial.isNotBlank()) {
+                                        mergedVoiceReply = mergeStreamingChunk(mergedVoiceReply, partial)
+                                    }
+                                }
 
-                        liveVoiceHistory.add(
-                            ChatMessage(id = "lv_m_${System.currentTimeMillis()}", role = "MODEL", text = finalSpokenReply)
-                        )
-                        byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
+                                val finalSpokenReply = mergedVoiceReply.replace(Regex("[#*`>]+"), "").trim()
+                                _streamingReplyText.value = null
+                                _streamingMessageState.value = null
 
-                        val clipRes = geminiRepo.synthesizeVoiceStudioAudioWithPoolDetailed(
-                            context = appContext,
-                            settings = effectiveSettings,
-                            text = finalSpokenReply,
-                            voiceSettings = voiceStudioSettings.value
-                        )
-                        val clip = clipRes.getOrElse { synthErr ->
-                            throw synthErr
-                        }
-                        if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
-                            playAudioFilePath(clip.first) {
+                                if (finalSpokenReply.isBlank()) {
+                                    throw IllegalStateException("Empty voice response received from provider.")
+                                }
+
+                                liveVoiceHistory.add(
+                                    ChatMessage(id = "lv_m_${System.currentTimeMillis()}", role = "MODEL", text = finalSpokenReply)
+                                )
+                                _liveVoiceLastReply.value = finalSpokenReply
+                                byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
+
+                                val clip = geminiRepo.synthesizeVoiceStudioAudioWithPoolDetailed(
+                                    context = appContext,
+                                    settings = effectiveSettings,
+                                    text = finalSpokenReply,
+                                    voiceSettings = voiceStudioSettings.value
+                                ).getOrNull()
+
+                                _isAgentTaskRunning.value = false
                                 if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
-                                    startVoiceTurn()
+                                    if (clip != null) {
+                                        playAudioFilePath(clip.first) {
+                                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                                                startVoiceTurn()
+                                            }
+                                        }
+                                    } else {
+                                        voiceController.speakReply(finalSpokenReply) {
+                                            if (_liveVoiceOpen.value && !_liveVoiceMuted.value) {
+                                                startVoiceTurn()
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        } catch (e: TimeoutCancellationException) {
+                            _liveVoiceError.value = "Voice request timed out across active providers — tap Retry."
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: MissingOrInvalidApiKeyException) {
+                            _liveVoiceError.value = SecretRedactor.sanitizeForUser(
+                                e.message ?: "Voice service unavailable: missing active key.",
+                                _isAdminUser.value
+                            )
+                        } catch (e: Exception) {
+                            _liveVoiceError.value = NetworkSecurityHelper.classifyFriendlyNetworkError(
+                                error = e,
+                                isOfflineNow = !isNetworkOnline.value,
+                                isAdmin = _isAdminUser.value
+                            )
+                        } finally {
+                            _isAgentTaskRunning.value = false
+                            _streamingReplyText.value = null
+                            _streamingMessageState.value = null
+                            _activeAgentSteps.value = emptyList()
                         }
                     }
-                } catch (e: TimeoutCancellationException) {
-                    _liveVoiceError.value = "Voice request timed out across active providers — tap Retry."
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: MissingOrInvalidApiKeyException) {
-                    _liveVoiceError.value = SecretRedactor.sanitizeForUser(
-                        e.message ?: "Voice service unavailable: missing active key.",
-                        _isAdminUser.value
-                    )
-                } catch (e: Exception) {
-                    _liveVoiceError.value = SecretRedactor.sanitizeForUser(
-                        e.localizedMessage ?: "Burmese voice synthesis failed across active providers.",
-                        _isAdminUser.value
-                    )
-                } finally {
-                    _isAgentTaskRunning.value = false
-                    _streamingReplyText.value = null
-                    _activeAgentSteps.value = emptyList()
                 }
-            }
             }
         }
 
@@ -7557,9 +8026,19 @@ class StudioViewModel(
         voiceController.startListening(
             languageCode = "my-MM",
             onNoMatchOrTimeout = {
-                if (_liveVoiceOpen.value && !_liveVoiceMuted.value && !_isAgentTaskRunning.value && liveVoiceNoMatchRetries < 5) {
+                if (_liveVoiceOpen.value && !_liveVoiceMuted.value && !_isAgentTaskRunning.value) {
                     liveVoiceNoMatchRetries++
                     startVoiceTurn()
+                }
+            },
+            onRecoverableError = {
+                if (_liveVoiceOpen.value && !_liveVoiceMuted.value && !_isAgentTaskRunning.value) {
+                    viewModelScope.launch {
+                        delay(550L)
+                        if (_liveVoiceOpen.value && !_liveVoiceMuted.value && !_isAgentTaskRunning.value) {
+                            startVoiceTurn()
+                        }
+                    }
                 }
             },
             onFinalResult = processSpokenText
@@ -8103,9 +8582,9 @@ class StudioViewModel(
             $cleanBody
         """.trimIndent()
 
-        val buffer = StringBuilder()
+        var mergedRecap = ""
         var modelUsed = settings.currentProviderModel
-        _streamingReplyText.value = ""
+        beginStreamingReply(sessionId = sessionId, activityStage = "Streaming", modelUsed = modelUsed)
         geminiRepo.streamChatWithAutoFailover(
             settings = settings,
             prompt = scriptPrompt,
@@ -8117,13 +8596,11 @@ class StudioViewModel(
                 byokVault.selectActiveProviderAndModel(prov, m)
             }
         ).collect { partial ->
-            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                buffer.clear()
-                buffer.append(partial)
-                _streamingReplyText.value = partial
+            if (partial.isNotBlank()) {
+                mergedRecap = appendStreamingChunk(partial, modelUsed = modelUsed)
             }
         }
-        val replyText = buffer.toString().trim()
+        val replyText = mergedRecap.trim()
 
         updateSteps(
             "Parsed source script/scenes", AgentStepStatus.DONE, "Extracted ${cleanBody.length} chars",
@@ -8750,9 +9227,9 @@ class StudioViewModel(
             "Executing Auto-Task briefing", AgentStepStatus.ACTIVE, "Synthesizing live content digest",
             "Saving interactive checklist artifact", AgentStepStatus.PENDING, ""
         )
-        val buffer = StringBuilder()
+        var mergedAutoTask = ""
         var modelUsed = settings.currentProviderModel
-        _streamingReplyText.value = ""
+        beginStreamingReply(sessionId = sessionId, activityStage = "Executing", modelUsed = modelUsed)
         val digestPrompt = """
             [SCHEDULED AUTO-TASK (${task.cadence.label}): ${task.title}]
             Generate the actionable briefing and ready-to-use deliverables for this recurring workflow.
@@ -8773,13 +9250,11 @@ class StudioViewModel(
                 byokVault.selectActiveProviderAndModel(prov, m)
             }
         ).collect { partial ->
-            if (partial.isNotBlank() && (partial.length >= buffer.length || buffer.isEmpty())) {
-                buffer.clear()
-                buffer.append(partial)
-                _streamingReplyText.value = partial
+            if (partial.isNotBlank()) {
+                mergedAutoTask = appendStreamingChunk(partial, modelUsed = modelUsed)
             }
         }
-        val finalReply = buffer.toString().trim()
+        val finalReply = mergedAutoTask.trim()
         val nowMs = System.currentTimeMillis()
         byokVault.recordAutoTaskRun(task.id, nowMs, finalReply.take(180))
 
@@ -8808,16 +9283,13 @@ class StudioViewModel(
             AgentStepItem("at_s3", "Saved interactive checklist artifact", "Accessible anytime in Auto-Tasks", AgentStepStatus.DONE)
         )
         byokVault.deductCoins(CoinActionCost.CHAT_TURN.coins)
-        val insertedId = studioRepository.addMessage(
+        commitAndLockStreamedMessage(
             sessionId = sessionId,
-            role = "MODEL",
             text = finalReply,
             modelUsed = modelUsed,
             artifactJson = json.encodeToString(artifactInfo),
             stepsJson = json.encodeToString(finalSteps)
-        ).getOrNull()
-        awaitCommittedMessage(insertedId)
-        _streamingReplyText.value = null
+        )
         studioRepository.updateSession(sessionId, lastMessagePreview = "Auto-Task (${task.cadence.label}): ${task.title}")
     }
 
@@ -11463,6 +11935,11 @@ class StudioViewModel(
         _pendingAttachments.value = emptyList()
         _activeSessionId.value = null
         _streamingReplyText.value = null
+        _streamingMessageState.value = null
+        _lockedCompletedMessages.value = emptyMap()
+        _pinnedMessageIds.value = emptySet()
+        _messageFeedback.value = emptyMap()
+        _translatedMessages.value = emptyMap()
         _inlineMediaProgress.value = InlineMediaProgressState()
         _pipelineProgress.value = PipelineProgressState()
         _activeAgentSteps.value = emptyList()
@@ -11479,6 +11956,8 @@ class StudioViewModel(
         lastActiveVideoSpec = null
         lastAttemptText = ""
         lastAttemptAttachments = emptyList()
+        _queuedOfflinePrompt.value = null
+        UsageRateGuard.clearForUser(currentUserId)
         com.example.data.repository.ApiKeyPoolScheduler.clearAllCooldowns()
         viewModelScope.launch { googlePluginsRepo.clearAllPlugins() }
     }

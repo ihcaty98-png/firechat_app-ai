@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -24,8 +29,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallEnd
@@ -36,6 +43,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,12 +69,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import com.example.core.LiveCallCameraState
 import com.example.data.model.ChatTierMode
 import com.example.ui.theme.StudioMonoFamily
 import com.example.ui.theme.withMyanmarSupport
@@ -85,17 +97,44 @@ fun LiveVoiceOverlay(
     lastReplyText: String = "",
     voiceLanguageCode: String,
     voiceError: String?,
+    cameraState: LiveCallCameraState = LiveCallCameraState(),
     onSelectLanguage: (String) -> Unit,
     onSelectExecutionTier: (ChatTierMode) -> Unit = {},
     onToggleMute: () -> Unit = {},
     onToggleSpeaker: () -> Unit = {},
+    onToggleCamera: (Boolean) -> Unit = {},
+    onFlipCamera: () -> Unit = {},
+    onToggleDualPip: () -> Unit = {},
+    onInspectCameraFrame: (Bitmap) -> Unit = {},
+    onCameraError: (String) -> Unit = {},
     onStartListening: () -> Unit,
     onStopListening: () -> Unit,
     onInterruptAndSteer: () -> Unit = {},
     onRetryLastTurn: () -> Unit = onStartListening,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     var elapsedSec by remember { mutableIntStateOf(0) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var cameraPermissionMessage by remember { mutableStateOf<String?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (granted) {
+            cameraPermissionMessage = null
+            onToggleCamera(true)
+        } else {
+            cameraPermissionMessage = "Camera permission is needed only to show Live Camera inside /livecall."
+            onToggleCamera(false)
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -135,6 +174,7 @@ fun LiveVoiceOverlay(
 
     val orbPrimaryColor = when {
         !voiceError.isNullOrBlank() -> Color(0xFFEF4444)
+        cameraState.isInspectingFrame -> Color(0xFF38BDF8)
         isMuted -> Color(0xFF64748B)
         isSpeaking -> Color(0xFF10B981)
         isTaskRunning -> Color(0xFF38BDF8)
@@ -144,11 +184,12 @@ fun LiveVoiceOverlay(
 
     val bilingualStatus = when {
         !voiceError.isNullOrBlank() -> "ချိတ်ဆက်မှု အမှား / Voice Error"
+        cameraState.isInspectingFrame -> "မြင်ကွင်းကို ကြည့်ရှုနေသည်... / Inspecting Camera..."
         isMuted -> "မိုက်ပိတ်ထားသည် / Microphone Muted"
-        isListening -> "နားထောင်နေသည်... / Listening..."
+        isListening -> "နားထောင်နေသည်... / Hands-Free Listening"
         isTaskRunning -> "စဉ်းစားနေသည်... / Preparing Burmese Voice..."
         isSpeaking -> "မြန်မာအသံဖြင့် ပြောနေသည်... / Speaking Burmese..."
-        else -> "မြန်မာအသံ ခေါ်ဆိုမှု အသင့်ဖြစ်ပါပြီ / Ready"
+        else -> "မြန်မာအသံ ခေါ်ဆိုမှု / Hands-Free Active"
     }
 
     Dialog(
@@ -182,11 +223,11 @@ fun LiveVoiceOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Call Header: Firechat ai brand + Call Timer + Language/Tier pills
+                // Top Call Header: Firechat ai brand + Call Timer + Tier pills
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -206,7 +247,7 @@ fun LiveVoiceOverlay(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Live Call · မြန်မာအသံ",
+                                    text = if (cameraState.cameraEnabled) "Live Voice & Camera · မြန်မာ" else "Live Call · Hands-Free မြန်မာ",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF94A3B8)
                                 )
@@ -235,19 +276,6 @@ fun LiveVoiceOverlay(
                                 )
                             }
                         }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFFD97757).copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color(0xFFD97757).copy(alpha = 0.42f))
-                    ) {
-                        Text(
-                            text = "မြန်မာအသံ · Voice Only",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
                     }
 
                     Row(
@@ -285,54 +313,70 @@ fun LiveVoiceOverlay(
                     }
                 }
 
-                // Center: Reactive Glowing Orb + Waveform + Bilingual Status + Subtitles / Real Error
+                // Center: Live Camera Preview (when enabled) + Reactive Orb & Hands-Free Loop Status
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        modifier = Modifier.size(176.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val outerRadius = (size.minDimension / 2f) * (0.76f + animatedRms * 0.24f) * pulseScale
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        orbPrimaryColor.copy(alpha = 0.38f),
-                                        orbPrimaryColor.copy(alpha = 0.12f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                radius = outerRadius.coerceAtMost(size.minDimension / 2f)
-                            )
-                            drawCircle(
-                                color = orbPrimaryColor.copy(alpha = 0.20f),
-                                radius = (size.minDimension * 0.34f) * (0.94f + animatedRms * 0.12f)
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFF161A23),
-                            border = BorderStroke(2.dp, orbPrimaryColor.copy(alpha = 0.78f)),
-                            modifier = Modifier.size(92.dp)
+                    if (cameraState.cameraEnabled && hasCameraPermission) {
+                        LiveCameraPreviewPane(
+                            lensFacingFront = cameraState.lensFacingFront,
+                            supportsConcurrentDual = cameraState.supportsConcurrentDual,
+                            dualPipEnabled = cameraState.dualPipEnabled,
+                            isInspecting = cameraState.isInspectingFrame,
+                            lastInspectedSummary = cameraState.lastInspectedSummary,
+                            onFlipCamera = onFlipCamera,
+                            onToggleDualPip = onToggleDualPip,
+                            onInspectBitmap = onInspectCameraFrame,
+                            onCameraError = onCameraError,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.size(164.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                StarburstFlameEmblem(size = 44.dp)
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val outerRadius = (size.minDimension / 2f) * (0.76f + animatedRms * 0.24f) * pulseScale
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            orbPrimaryColor.copy(alpha = 0.38f),
+                                            orbPrimaryColor.copy(alpha = 0.12f),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    radius = outerRadius.coerceAtMost(size.minDimension / 2f)
+                                )
+                                drawCircle(
+                                    color = orbPrimaryColor.copy(alpha = 0.20f),
+                                    radius = (size.minDimension * 0.34f) * (0.94f + animatedRms * 0.12f)
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF161A23),
+                                border = BorderStroke(2.dp, orbPrimaryColor.copy(alpha = 0.78f)),
+                                modifier = Modifier.size(88.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    StarburstFlameEmblem(size = 42.dp)
+                                }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // Live Reactive Audio Waveform
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth(0.84f)
-                            .height(44.dp)
+                            .height(36.dp)
                     ) {
                         val barCount = 21
                         val gap = 6.dp.toPx()
@@ -353,7 +397,7 @@ fun LiveVoiceOverlay(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
                         text = bilingualStatus,
@@ -364,9 +408,18 @@ fun LiveVoiceOverlay(
                         modifier = Modifier.testTag("live_call_status_label")
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    if (!cameraPermissionMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = cameraPermissionMessage.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFDE68A),
+                            textAlign = TextAlign.Center
+                        )
+                    }
 
                     if (!voiceError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = Color(0xFF2B1215),
@@ -391,7 +444,9 @@ fun LiveVoiceOverlay(
                                         containerColor = Color(0xFFEF4444),
                                         contentColor = Color.White
                                     ),
-                                    modifier = Modifier.testTag("live_call_retry_button")
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("live_call_retry_button")
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -423,11 +478,11 @@ fun LiveVoiceOverlay(
                     }
                 }
 
-                // Bottom Phone Controls: Mute · Speaker · Subtitles · Talk · End Call (all >= 48dp)
+                // Bottom Phone Controls: Mute · Speaker · Camera · Talk · End Call (all >= 48dp)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -453,6 +508,24 @@ fun LiveVoiceOverlay(
                         )
 
                         CallControlPillButton(
+                            icon = if (cameraState.cameraEnabled && hasCameraPermission) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            label = if (cameraState.cameraEnabled && hasCameraPermission) "Cam On" else "Camera",
+                            active = cameraState.cameraEnabled && hasCameraPermission,
+                            activeColor = Color(0xFF38BDF8),
+                            onClick = {
+                                if (cameraState.cameraEnabled) {
+                                    onToggleCamera(false)
+                                } else if (hasCameraPermission) {
+                                    cameraPermissionMessage = null
+                                    onToggleCamera(true)
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            testTag = "live_call_camera_toggle_button"
+                        )
+
+                        CallControlPillButton(
                             icon = Icons.Rounded.GraphicEq,
                             label = if (isListening) "Listening" else "Talk",
                             active = isListening,
@@ -473,7 +546,7 @@ fun LiveVoiceOverlay(
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0xFFDC2626),
                         modifier = Modifier
-                            .height(56.dp)
+                            .height(54.dp)
                             .widthIn(min = 176.dp)
                             .testTag("live_call_end_button")
                     ) {
@@ -525,7 +598,7 @@ private fun CallControlPillButton(
                 if (active) activeColor.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.12f)
             ),
             modifier = Modifier
-                .size(54.dp)
+                .size(52.dp)
                 .testTag(testTag)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -533,7 +606,7 @@ private fun CallControlPillButton(
                     imageVector = icon,
                     contentDescription = label,
                     tint = if (active) Color.White else Color(0xFFCBD5E1),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(23.dp)
                 )
             }
         }

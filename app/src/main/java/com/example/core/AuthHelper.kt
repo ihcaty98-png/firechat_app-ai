@@ -2,6 +2,7 @@ package com.example.core
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Base64
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -36,6 +37,12 @@ private const val PREFS_AUTH_SESSION = "firechat_auth_session"
 private const val KEY_UID = "signed_in_uid"
 private const val KEY_EMAIL = "signed_in_email"
 private const val KEY_MANUAL_SIGNED_OUT = "manual_signed_out"
+
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 fun setManualSignedOut(context: Context?, value: Boolean) {
     context?.applicationContext
@@ -150,6 +157,10 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
+    val activity = context.findActivity() ?: run {
+        onUnauthenticated()
+        return
+    }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
@@ -166,7 +177,7 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
                 val token = googleCred.idToken
@@ -214,10 +225,12 @@ fun onGoogleSignInClicked(
         .addCredentialOption(signInOption)
         .build()
 
+    val activityContext = context.findActivity() ?: run {
+        onAuthError("Unable to launch Google Sign-In without an Activity context.")
+        return
+    }
     scope.launch {
         try {
-            val activityContext = context as? Activity
-                ?: throw IllegalStateException("Google Sign-In requires an Activity context.")
             runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
             val cred = try {
                 credentialManager.getCredential(activityContext, request).credential
@@ -280,15 +293,16 @@ fun signOut(
     clearSavedSignedInSessionEmail(context)
     com.example.data.repository.ApiKeyPoolScheduler.clearAllCooldowns()
     onResetAppState()
-    Firebase.auth.signOut()
     scope.launch {
         withContext(NonCancellable) {
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${SecretRedactor.sanitize(e.message)}")
+            } finally {
+                Firebase.auth.signOut()
+                onSignOutComplete()
             }
         }
-        onSignOutComplete()
     }
 }

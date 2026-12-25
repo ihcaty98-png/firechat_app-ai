@@ -1,11 +1,15 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,10 +52,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,13 +65,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ConnectedGooglePluginState
 import com.example.data.model.GoogleWorkspacePluginId
+import com.example.data.repository.GoogleWorkspacePluginsRepository
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.StudioMonoFamily
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginsScreen(
     pluginsState: Map<GoogleWorkspacePluginId, ConnectedGooglePluginState>,
     configuredOAuthClientId: String,
+    configuredRedirectUri: String = GoogleWorkspacePluginsRepository.LOOPBACK_REDIRECT_URI,
     isAdminUser: Boolean,
     authorizingTargetLabel: String?,
     globalPluginError: String?,
@@ -78,9 +89,12 @@ fun PluginsScreen(
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val connectedCount = pluginsState.values.count { it.connected }
     val isBusy = !authorizingTargetLabel.isNullOrBlank()
     val hasClientId = configuredOAuthClientId.trim().isNotBlank()
+    val canonicalRedirectUri = GoogleWorkspacePluginsRepository.canonicalizeRedirectUri(configuredRedirectUri)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -279,6 +293,51 @@ fun PluginsScreen(
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Authorized OAuth Redirect URI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = canonicalRedirectUri,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = StudioMonoFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("OAuth Redirect URI", canonicalRedirectUri))
+                                        scope.launch { snackbarHostState.showSnackbar("Copied Redirect URI: $canonicalRedirectUri") }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plugins_copy_redirect_uri_button")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Redirect URI", modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Copy URI", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }

@@ -26,28 +26,28 @@ enum class VipTier(
         displayName = "Free",
         defaultPriceMmk = 0L,
         badge = "Free",
-        tagline = "Standard daily starter quotas"
+        tagline = "Starter daily access"
     ),
     VIP_V1(
         id = "VIP_V1",
-        displayName = "VIP v1",
+        displayName = "Vip v1",
         defaultPriceMmk = 45_000L,
         badge = "VIP v1",
-        tagline = "Chat, Burmese Voice & Standard Recap workflows"
+        tagline = "30 day · Chat Pro · 500 Credit · AI chat 500K · Burmese Live Voice · 35 Recap video"
     ),
     VIP_V2(
         id = "VIP_V2",
-        displayName = "VIP v2",
+        displayName = "Vip v2",
         defaultPriceMmk = 75_000L,
         badge = "VIP v2",
-        tagline = "Higher quotas + AI Video, Music Studio & Extended Recap"
+        tagline = "30 day · 1pro Advisor · prompt · 950 Credit · AI chat 1000K · Burmese Live Voice · 59 Recap video"
     ),
     VIP_V3(
         id = "VIP_V3",
-        displayName = "VIP v3",
+        displayName = "Vip v3",
         defaultPriceMmk = 250_000L,
         badge = "VIP v3",
-        tagline = "Full-access Pro VIP: MakeCode, Live Artifacts, Multi-Hour Recap, Voice & Video"
+        tagline = "30 day · Chat Pro · 1pro Advisor · prompt idea · 1900 Credit · AI chat 100M · Burmese Live Voice · 100 Recap video"
     );
 
     companion object {
@@ -69,31 +69,37 @@ data class VipPlanConfig(
     val title: String = tier.displayName,
     val priceMmk: Long = tier.defaultPriceMmk,
     val durationDays: Int = if (tier == VipTier.FREE) 0 else 30,
+    val dailyCreditAllocation: Int = when (tier) {
+        VipTier.FREE -> 25
+        VipTier.VIP_V1 -> 500
+        VipTier.VIP_V2 -> 950
+        VipTier.VIP_V3 -> 1900
+    },
     val dailyChatLimit: Int = when (tier) {
         VipTier.FREE -> 25
-        VipTier.VIP_V1 -> 300
-        VipTier.VIP_V2 -> 800
-        VipTier.VIP_V3 -> 5000
+        VipTier.VIP_V1 -> 500_000
+        VipTier.VIP_V2 -> 1_000_000
+        VipTier.VIP_V3 -> 100_000_000
     },
     val dailyVoiceLimit: Int = when (tier) {
         VipTier.FREE -> 5
-        VipTier.VIP_V1 -> 60
-        VipTier.VIP_V2 -> 180
+        VipTier.VIP_V1 -> 120
+        VipTier.VIP_V2 -> 300
         VipTier.VIP_V3 -> 1000
     },
     val dailyVideoLimit: Int = when (tier) {
         VipTier.FREE -> 2
-        VipTier.VIP_V1 -> 0
-        VipTier.VIP_V2 -> 40
-        VipTier.VIP_V3 -> 300
+        VipTier.VIP_V1 -> 35
+        VipTier.VIP_V2 -> 59
+        VipTier.VIP_V3 -> 100
     },
     val dailyRecapLimit: Int = when (tier) {
         VipTier.FREE -> 2
-        VipTier.VIP_V1 -> 20
-        VipTier.VIP_V2 -> 60
-        VipTier.VIP_V3 -> 500
+        VipTier.VIP_V1 -> 35
+        VipTier.VIP_V2 -> 59
+        VipTier.VIP_V3 -> 100
     },
-    // Strict VIP No Image Generation policy: VIP_V1, VIP_V2, VIP_V3 NEVER allow image generation.
+    // Internal capability gate: VIP_V1..VIP_V3 do not include image generation in policy checks.
     val allowsImageGeneration: Boolean = tier == VipTier.FREE,
     val allowsVideoAndMusic: Boolean = tier != VipTier.VIP_V1,
     val allowsMultiHourRecap: Boolean = tier == VipTier.VIP_V3,
@@ -104,28 +110,86 @@ data class VipPlanConfig(
         title = title.trim().ifBlank { tier.displayName }.take(40),
         priceMmk = if (tier == VipTier.FREE) 0L else priceMmk.coerceAtLeast(1_000L),
         durationDays = if (tier == VipTier.FREE) 0 else durationDays.coerceIn(1, 3650),
-        dailyChatLimit = dailyChatLimit.coerceIn(1, 50_000),
-        dailyVoiceLimit = dailyVoiceLimit.coerceIn(0, 10_000),
-        dailyVideoLimit = dailyVideoLimit.coerceIn(0, 10_000),
+        dailyCreditAllocation = dailyCreditAllocation.coerceIn(0, 100_000),
+        dailyChatLimit = dailyChatLimit.coerceIn(1, 200_000_000),
+        dailyVoiceLimit = dailyVoiceLimit.coerceIn(0, 50_000),
+        dailyVideoLimit = dailyVideoLimit.coerceIn(0, 50_000),
         dailyRecapLimit = dailyRecapLimit.coerceIn(0, 10_000),
         allowsImageGeneration = if (tier == VipTier.FREE) allowsImageGeneration else false
     )
+
+    fun summaryFeatureLines(): List<String> = when (tier) {
+        VipTier.FREE -> listOf(
+            "Starter AI chat",
+            "$dailyCreditAllocation Credit",
+            "$dailyRecapLimit Recap video"
+        )
+        VipTier.VIP_V1 -> listOf(
+            "${durationDays.coerceAtLeast(30)} day",
+            "Chat Pro",
+            "${dailyCreditAllocation} Credit",
+            "AI chat ${formatCompactTokenCount(dailyChatLimit)}",
+            "Burmese Live Voice",
+            "$dailyRecapLimit Recap video"
+        )
+        VipTier.VIP_V2 -> listOf(
+            "${durationDays.coerceAtLeast(30)} day",
+            "1pro Advisor",
+            "prompt",
+            "${dailyCreditAllocation} Credit",
+            "AI chat ${formatCompactTokenCount(dailyChatLimit)}",
+            "Burmese Live Voice",
+            "$dailyRecapLimit Recap video"
+        )
+        VipTier.VIP_V3 -> listOf(
+            "${durationDays.coerceAtLeast(30)} day",
+            "Chat Pro",
+            "1pro Advisor",
+            "prompt idea",
+            "${dailyCreditAllocation} Credit",
+            "AI chat ${formatCompactTokenCount(dailyChatLimit)}",
+            "Burmese Live Voice",
+            "$dailyRecapLimit Recap video"
+        )
+    }
+
+    private fun formatCompactTokenCount(count: Int): String = when {
+        count >= 1_000_000 -> "${count / 1_000_000}M"
+        count >= 1_000 -> "${count / 1_000}K"
+        else -> count.toString()
+    }
 }
 
 @Serializable
 data class MyanmarPaymentConfig(
-    val kbzPayName: String = "",
-    val kbzPayNumber: String = "",
+    val kbzPayName: String = DEFAULT_KBZ_ACCOUNT_NAME,
+    val kbzPayNumber: String = DEFAULT_KBZ_PHONE,
     val wavePayName: String = "",
     val wavePayNumber: String = "",
     val bankName: String = "",
     val bankAccountName: String = "",
     val bankAccountNumber: String = "",
     val qrImageBase64: String = "",
-    val instructions: String = "Transfer the exact MMK amount to KBZPay or WavePay above, enter your transaction reference ID, upload your receipt screenshot, and submit for Admin approval."
+    val instructions: String = "Transfer the exact MMK amount to KBZPay or WavePay above, enter your transaction reference ID or attach your receipt screenshot, and submit for Admin activation."
 ) {
+    fun effectiveWithDefaults(): MyanmarPaymentConfig = copy(
+        kbzPayName = kbzPayName.trim().ifBlank { DEFAULT_KBZ_ACCOUNT_NAME },
+        kbzPayNumber = kbzPayNumber.trim().ifBlank { DEFAULT_KBZ_PHONE },
+        instructions = instructions.trim().ifBlank {
+            "Transfer the exact MMK amount to KBZPay or WavePay above, enter your transaction reference ID or attach your receipt screenshot, and submit for Admin activation."
+        }
+    )
+
     fun hasConfiguredAccounts(): Boolean =
-        kbzPayNumber.isNotBlank() || wavePayNumber.isNotBlank() || bankAccountNumber.isNotBlank()
+        effectiveWithDefaults().let {
+            it.kbzPayNumber.isNotBlank() || it.wavePayNumber.isNotBlank() || it.bankAccountNumber.isNotBlank()
+        }
+
+    companion object {
+        const val DEFAULT_PAYMENT_METHOD = "KBZPay"
+        const val DEFAULT_KBZ_PHONE = "09 672804206"
+        const val DEFAULT_KBZ_ACCOUNT_NAME = "DAW OHNMAR WIN"
+    }
 }
 
 @Serializable
@@ -153,6 +217,10 @@ data class VipEntitlement(
     val vipKeyCode: String = "",
     val activatedByEmail: String = "",
     val note: String = "",
+    val activatedAtMs: Long = 0L,
+    val dailyCreditAllocation: Int = 0,
+    val remainingCredits: Int = 0,
+    val lastCreditResetDate: String = "",
     val updatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -174,6 +242,77 @@ data class VipEntitlement(
         if (vipExpiresAtMs <= 0L) return 0
         val diff = (vipExpiresAtMs - nowMs).coerceAtLeast(0L)
         return ((diff + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+    }
+
+    fun remainingDurationLabel(nowMs: Long = System.currentTimeMillis()): String {
+        val tier = effectiveTier(nowMs)
+        if (tier == VipTier.FREE) {
+            return if (isExpired(nowMs)) "Expired" else "Free"
+        }
+        val remMs = (vipExpiresAtMs - nowMs).coerceAtLeast(0L)
+        if (vipExpiresAtMs <= 0L) return "${tier.displayName} Active"
+        val days = (remMs / 86_400_000L).toInt()
+        val hours = ((remMs % 86_400_000L) / 3_600_000L).toInt()
+        return when {
+            days > 0 -> "${days}d left"
+            hours > 0 -> "${hours}h left"
+            else -> "<1h left"
+        }
+    }
+
+    fun dailyCreditQuota(
+        plans: List<VipPlanConfig> = VipMembershipPolicy.defaultPlans(),
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val tier = effectiveTier(nowMs)
+        if (tier == VipTier.FREE) return 0
+        val planAlloc = VipMembershipPolicy.planFor(tier, plans).dailyCreditAllocation
+        return if (dailyCreditAllocation > 0) dailyCreditAllocation else planAlloc
+    }
+
+    fun syncDailyCredits(
+        nowMs: Long = System.currentTimeMillis(),
+        plans: List<VipPlanConfig> = VipMembershipPolicy.defaultPlans()
+    ): VipEntitlement {
+        val tier = effectiveTier(nowMs)
+        if (tier == VipTier.FREE) {
+            return if (remainingCredits != 0 || dailyCreditAllocation != 0) {
+                copy(
+                    dailyCreditAllocation = 0,
+                    remainingCredits = 0
+                )
+            } else this
+        }
+        val quota = dailyCreditQuota(plans, nowMs)
+        val today = VipMembershipPolicy.todayDateKey(nowMs)
+        return if (lastCreditResetDate != today) {
+            copy(
+                dailyCreditAllocation = quota,
+                remainingCredits = quota,
+                lastCreditResetDate = today
+            )
+        } else {
+            copy(
+                dailyCreditAllocation = quota,
+                remainingCredits = remainingCredits.coerceIn(0, quota)
+            )
+        }
+    }
+
+    fun effectiveRemainingCredits(
+        nowMs: Long = System.currentTimeMillis(),
+        plans: List<VipPlanConfig> = VipMembershipPolicy.defaultPlans()
+    ): Int = syncDailyCredits(nowMs, plans).remainingCredits
+
+    fun consumeDailyCredits(
+        cost: Int,
+        nowMs: Long = System.currentTimeMillis(),
+        plans: List<VipPlanConfig> = VipMembershipPolicy.defaultPlans()
+    ): VipEntitlement {
+        val synced = syncDailyCredits(nowMs, plans)
+        if (synced.effectiveTier(nowMs) == VipTier.FREE) return synced
+        val next = (synced.remainingCredits - cost.coerceAtLeast(0)).coerceAtLeast(0)
+        return synced.copy(remainingCredits = next, updatedAtMs = nowMs)
     }
 }
 
@@ -281,9 +420,9 @@ data class VipAccessDecision(
 object VipMembershipPolicy {
 
     const val VIP_NO_IMAGE_NOTICE =
-        "Image generation is not included in VIP plans (VIP No Image Generation policy). " +
-            "Your VIP membership unlocks expanded Chat, Burmese Live Voice, AI Video, /recapvideo, Music Studio, Code & Artifacts.\n\n" +
-            "(VIP အကောင့်များတွင် ပုံထုတ်လုပ်ခြင်း (Image Generation) မပါဝင်ပါ။ Chat, မြန်မာအသံ, ဗီဒီယို နှင့် Recap များကိုသာ သုံးနိုင်ပါသည်။)"
+        "Image generation is not included on active VIP tiers. " +
+            "Your membership unlocks Chat Pro, AI Chat, Burmese Live Voice, Recap Video, and Studio workflows.\n\n" +
+            "(VIP အကောင့်များတွင် ပုံထုတ်လုပ်ခြင်း မပါဝင်ပါ။ Chat Pro, မြန်မာအသံ နှင့် Recap များကို သုံးနိုင်ပါသည်။)"
 
     fun defaultPlans(): List<VipPlanConfig> = listOf(
         VipPlanConfig(
@@ -291,6 +430,7 @@ object VipMembershipPolicy {
             title = "Free",
             priceMmk = 0L,
             durationDays = 0,
+            dailyCreditAllocation = 25,
             dailyChatLimit = 25,
             dailyVoiceLimit = 5,
             dailyVideoLimit = 2,
@@ -303,48 +443,51 @@ object VipMembershipPolicy {
         ),
         VipPlanConfig(
             tier = VipTier.VIP_V1,
-            title = "VIP v1",
+            title = "Vip v1",
             priceMmk = 45_000L,
             durationDays = 30,
-            dailyChatLimit = 300,
-            dailyVoiceLimit = 60,
+            dailyCreditAllocation = 500,
+            dailyChatLimit = 500_000,
+            dailyVoiceLimit = 120,
             dailyVideoLimit = 0,
-            dailyRecapLimit = 20,
+            dailyRecapLimit = 35,
             allowsImageGeneration = false,
             allowsVideoAndMusic = false,
             allowsMultiHourRecap = false,
             allowsProAndMakeCode = true,
-            description = "Unlocked daily Chat, Burmese Voice (\"Firechat ai\") & standard /recapvideo workflows · VIP No Image Generation"
+            description = "30 day · Chat Pro · 500 Credit · AI chat 500K · Burmese Live Voice · 35 Recap video"
         ),
         VipPlanConfig(
             tier = VipTier.VIP_V2,
-            title = "VIP v2",
+            title = "Vip v2",
             priceMmk = 75_000L,
             durationDays = 30,
-            dailyChatLimit = 800,
-            dailyVoiceLimit = 180,
-            dailyVideoLimit = 40,
-            dailyRecapLimit = 60,
+            dailyCreditAllocation = 950,
+            dailyChatLimit = 1_000_000,
+            dailyVoiceLimit = 300,
+            dailyVideoLimit = 59,
+            dailyRecapLimit = 59,
             allowsImageGeneration = false,
             allowsVideoAndMusic = true,
             allowsMultiHourRecap = false,
             allowsProAndMakeCode = true,
-            description = "Higher quotas + AI Video generation, Music Studio (/musicstudio) & extended /recapvideo · VIP No Image Generation"
+            description = "30 day · 1pro Advisor · prompt · 950 Credit · AI chat 1000K · Burmese Live Voice · 59 Recap video"
         ),
         VipPlanConfig(
             tier = VipTier.VIP_V3,
-            title = "VIP v3",
+            title = "Vip v3",
             priceMmk = 250_000L,
             durationDays = 30,
-            dailyChatLimit = 5000,
+            dailyCreditAllocation = 1900,
+            dailyChatLimit = 100_000_000,
             dailyVoiceLimit = 1000,
-            dailyVideoLimit = 300,
-            dailyRecapLimit = 500,
+            dailyVideoLimit = 100,
+            dailyRecapLimit = 100,
             allowsImageGeneration = false,
             allowsVideoAndMusic = true,
             allowsMultiHourRecap = true,
             allowsProAndMakeCode = true,
-            description = "Full-access Pro VIP: MakeCode, Live Artifacts, Code Interpreter, multi-hour /recapvideo, Live Voice, Advisor & Prompt Idea · VIP No Image Generation"
+            description = "30 day · Chat Pro · 1pro Advisor · prompt idea · 1900 Credit · AI chat 100M · Burmese Live Voice · 100 Recap video"
         )
     )
 
@@ -473,15 +616,16 @@ object VipMembershipPolicy {
             )
         }
 
-        if (category == UsageCategory.VIDEO && effectiveTier == VipTier.VIP_V1 && !activePlan.allowsVideoAndMusic) {
-            val v2Price = formatMmk(planFor(VipTier.VIP_V2, sanitizedPlans).priceMmk)
-            val v3Price = formatMmk(planFor(VipTier.VIP_V3, sanitizedPlans).priceMmk)
-            return VipAccessDecision(
-                allowed = false,
-                reason = "VIP v1 focuses on Chat, Burmese Voice, and standard /recapvideo. Upgrade to VIP v2 ($v2Price) or VIP v3 ($v3Price) for AI Video & Music Studio.",
-                effectiveTier = effectiveTier,
-                activePlan = activePlan
-            )
+        if (effectiveTier != VipTier.FREE && entitlement != null) {
+            val creditsLeft = entitlement.effectiveRemainingCredits(nowMs, sanitizedPlans)
+            if (creditsLeft <= 0) {
+                return VipAccessDecision(
+                    allowed = false,
+                    reason = "${activePlan.title} daily Credits depleted (0/${activePlan.dailyCreditAllocation}). Credits refresh daily at 00:00 Yangon time while active.",
+                    effectiveTier = effectiveTier,
+                    activePlan = activePlan
+                )
+            }
         }
 
         val currentCount = when (category) {
@@ -500,10 +644,10 @@ object VipMembershipPolicy {
         }
         if (currentCount >= limit) {
             val categoryLabel = when (category) {
-                UsageCategory.CHAT -> "Chat"
+                UsageCategory.CHAT -> "AI Chat"
                 UsageCategory.VOICE -> "Burmese Live Voice"
-                UsageCategory.VIDEO -> "AI Video / Music"
-                UsageCategory.RECAP -> "/recapvideo"
+                UsageCategory.VIDEO -> "Video"
+                UsageCategory.RECAP -> "Recap video"
                 UsageCategory.IMAGE -> "Image"
             }
             val upgradeHint = if (effectiveTier == VipTier.FREE) {
